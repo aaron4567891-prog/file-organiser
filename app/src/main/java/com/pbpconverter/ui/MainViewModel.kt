@@ -1,0 +1,183 @@
+package com.pbpconverter.ui
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.edit
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.pbpconverter.core.Game
+import com.pbpconverter.storage.Library
+import com.pbpconverter.storage.SafDoc
+import com.pbpconverter.storage.SafStorage
+import com.pbpconverter.work.ConversionManager
+import com.pbpconverter.work.ConversionOptions
+import com.pbpconverter.work.TaskKind
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class Settings(
+    val compressionLevel: Int = 6,
+    val overwrite: Boolean = false,
+    val showSingleDisc: Boolean = false,
+    val outputTree: Uri? = null,
+    val deleteOriginals: Boolean = false,
+)
+
+data class UiState(
+    val folder: Uri? = null,
+    val scanning: Boolean = false,
+    val scanError: String? = null,
+    val library: Library? = null,
+    val selected: Set<String> = emptySet(),
+    val settings: Settings = Settings(),
+    val message: String? = null,
+) {
+    val games: List<Game<SafDoc>>
+        get() = library?.games.orEmpty().filter { settings.showSingleDisc || it.isMultiDisc }
+
+    val selectedGames: List<Game<SafDoc>> get() = games.filter { it.id in selected }
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val _ui = MutableStateFlow(UiState())
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+    val conversion = ConversionManager.state
+
+    init {
+        val folder = prefs.getString(KEY_FOLDER, null)?.let(Uri::parse)?.takeIf { hasPermission(it) }
+        val output = prefs.getString(KEY_OUTPUT, null)?.let(Uri::parse)?.takeIf { hasPermission(it) }
+        _ui.update {
+            it.copy(
+                folder = folder,
+                settings = Settings(
+                    compressionLevel = prefs.getInt(KEY_LEVEL, 6),
+                    overwrite = prefs.getBoolean(KEY_OVERWRITE, false),
+                    showSingleDisc = prefs.getBoolean(KEY_SINGLE, false),
+                    outputTree = output,
+                    deleteOriginals = prefs.getBoolean(KEY_DELETE, false),
+                ),
+            )
+        }
+        if (folder != null) rescan()
+
+        // Refresh flags (PBP already present) after each finished task batch.
+        viewModelScope.launch {
+            ConversionManager.state
+                .distinctUntilChangedBy { it.running }
+                .drop(1)
+                .collect { if (!it.running) rescan(keepSelection = false) }
+        }
+    }
+
+    private fun hasPermission(uri: Uri): Boolean =
+        getApplication<Application>().contentResolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission }
+
+    private fun persist(uri: Uri) {
+        getApplication<Application>().contentResolver.takePersistableUriPermission(
+            uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+        )
+    }
+
+    fun onFolderPicked(uri: Uri) {
+        persist(uri)
+        prefs.edit { putString(KEY_FOLDER, uri.toString()) }
+        _ui.update { it.copy(folder = uri, library = null, selected = emptySet()) }
+        rescan()
+    }
+
+    fun onOutputPicked(uri: Uri?) {
+        if (uri != null) persist(uri)
+        prefs.edit { putString(KEY_OUTPUT, uri?.toString()) }
+        updateSettings { it.copy(outputTree = uri) }
+    }
+
+    fun rescan(keepSelection: Boolean = true) {
+        val folder = _ui.value.folder ?: return
+        if (_ui.value.scanning) return
+        _ui.update { it.copy(scanning = true, scanError = null) }
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { SafStorage.scan(getApplication(), folder) }
+            }
+            _ui.update { s ->
+                result.fold(
+                    onSuccess = { lib ->
+                        val ids = lib.games.map { it.id }.toSet()
+                        val selected = if (keepSelection && s.library != null) s.selected.intersect(ids)
+                        else lib.games.filter { it.isMultiDisc && !it.hasPbp }
+                            .map { it.id }.toSet()
+                        s.copy(scanning = false, library = lib, selected = selected)
+                    },
+                    onFailure = { e -> s.copy(scanning = false, scanError = e.message ?: "Scan failed") },
+                )
+            }
+        }
+    }
+
+    fun toggle(game: Game<SafDoc>) = _ui.update {
+        it.copy(selected = if (game.id in it.selected) it.selected - game.id else it.selected + game.id)
+    }
+
+    fun selectAll(all: Boolean) = _ui.update { s ->
+        s.copy(selected = if (all) s.games.map { it.id }.toSet() else emptySet())
+    }
+
+    fun updateSettings(change: (Settings) -> Settings) {
+        _ui.update { it.copy(settings = change(it.settings)) }
+        val s = _ui.value.settings
+        prefs.edit {
+            putInt(KEY_LEVEL, s.compressionLevel)
+            putBoolean(KEY_OVERWRITE, s.overwrite)
+            putBoolean(KEY_SINGLE, s.showSingleDisc)
+            putBoolean(KEY_DELETE, s.deleteOriginals)
+        }
+    }
+
+    fun start(kind: TaskKind) {
+        val s = _ui.value
+        val library = s.library ?: return
+        val chosen = s.selectedGames
+        val eligible = when (kind) {
+            TaskKind.M3U -> chosen
+            TaskKind.PBP -> chosen.filter { it.pbpBlocker == null }
+        }
+        val skipped = chosen.size - eligible.size
+        if (eligible.isEmpty()) {
+            showMessage(if (kind == TaskKind.PBP) "None of the selected games can be converted to PBP" else "Nothing selected")
+            return
+        }
+        val options = ConversionOptions(s.settings.compressionLevel, s.settings.overwrite, s.settings.outputTree, s.settings.deleteOriginals)
+        ConversionManager.enqueue(getApplication(), kind, eligible, library, options)
+        val what = if (kind == TaskKind.PBP) "conversion" else "playlist"
+        showMessage(
+            "Queued ${eligible.size} $what${if (eligible.size > 1) "s" else ""}" +
+                if (skipped > 0) " ($skipped skipped: can't be converted)" else ""
+        )
+    }
+
+    fun cancel() = ConversionManager.cancelAll()
+    fun clearResults() = ConversionManager.clearResults()
+
+    fun showMessage(text: String) = _ui.update { it.copy(message = text) }
+    fun messageShown() = _ui.update { it.copy(message = null) }
+
+    private companion object {
+        const val KEY_FOLDER = "folder"
+        const val KEY_OUTPUT = "output"
+        const val KEY_LEVEL = "level"
+        const val KEY_OVERWRITE = "overwrite"
+        const val KEY_SINGLE = "single"
+        const val KEY_DELETE = "delete_originals"
+    }
+}
