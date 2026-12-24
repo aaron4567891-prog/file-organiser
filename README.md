@@ -47,7 +47,7 @@ Requirements: JDK 17+ and the Android SDK (compileSdk 36).
 ./gradlew testDebugUnitTest    # JVM tests for the converter core
 ```
 
-The release build is signed with the debug key so you can sideload it directly. Use your own key if you publish it.
+Release builds are signed with the key described in `~/.android/file-organiser-signing/signing.properties` (`storeFile`, `storePassword`, `keyAlias`). If that file is missing, they use the debug key, which is fine for sideloading your own build.
 
 ## How it works
 
@@ -68,3 +68,7 @@ app/src/main/java/com/fileorganiser/
 ```
 
 The tests build synthetic discs (a real ISO9660 filesystem, audio tracks, a split-file cue with a PREGAP, and incompressible blocks), convert them, then read the PBP back following the parsers in DuckStation and PCSX ReARMed and compare every sector. `tools/make_test_chd.py` builds the CHD fixture. Set `CHD_TEST_DIR` to a folder of real CHDs to decode and checksum those too.
+
+## Licence
+
+[MIT](LICENSE)
