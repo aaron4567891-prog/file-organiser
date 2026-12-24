@@ -1,4 +1,4 @@
-package com.pbpconverter.work
+package com.fileorganiser.work
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,8 +13,8 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
-import com.pbpconverter.MainActivity
-import com.pbpconverter.R
+import com.fileorganiser.MainActivity
+import com.fileorganiser.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,7 +35,7 @@ class ConversionService : Service() {
         super.onCreate()
         createChannel(this)
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PbpConverter:convert")
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FileOrganiser:convert")
             .apply { acquire(6 * 60 * 60 * 1000L) }
     }
 
@@ -130,7 +130,7 @@ class ConversionService : Service() {
         private const val CHANNEL_ID = "conversion"
         private const val NOTIFICATION_ID = 1
         private const val DONE_NOTIFICATION_ID = 2
-        private const val ACTION_CANCEL = "com.pbpconverter.CANCEL"
+        private const val ACTION_CANCEL = "com.fileorganiser.CANCEL"
 
         fun createChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

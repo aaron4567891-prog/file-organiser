@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 /**
  * Finds a PlayStation game's serial (e.g. SLUS00594) by reading SYSTEM.CNF from the

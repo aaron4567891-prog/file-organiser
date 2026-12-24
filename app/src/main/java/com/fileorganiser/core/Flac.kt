@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 /** Decodes the header-less 16-bit stereo FLAC frames stored in CHD "cdfl" hunks. */
 internal class FlacDecoder {

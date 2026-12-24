@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 /** Frames (sectors) per second on a CD. */
 const val FRAMES_PER_SECOND = 75

@@ -52,7 +52,7 @@ The release build is signed with the debug key so you can sideload it directly. 
 ## How it works
 
 ```
-app/src/main/java/com/pbpconverter/
+app/src/main/java/com/fileorganiser/
 ├── core/        plain Kotlin, no Android dependencies, unit-tested
 │   ├── CueSheet.kt     cue parser (INDEX 00/01, PREGAP, multi-FILE)
 │   ├── ChdFile.kt      CHD v5 reader; checks every hunk's CRC

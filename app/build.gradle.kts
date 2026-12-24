@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.pbpconverter"
+    namespace = "com.fileorganiser"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.pbpconverter"
+        applicationId = "com.fileorganiser"
         minSdk = 24
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
     }
 
     buildTypes {

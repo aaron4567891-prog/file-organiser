@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull

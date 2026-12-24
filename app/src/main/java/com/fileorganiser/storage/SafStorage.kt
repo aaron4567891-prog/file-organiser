@@ -1,4 +1,4 @@
-package com.pbpconverter.storage
+package com.fileorganiser.storage
 
 import android.content.ContentResolver
 import android.content.Context
@@ -6,12 +6,12 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
-import com.pbpconverter.core.CueParser
-import com.pbpconverter.core.FileResolver
-import com.pbpconverter.core.Game
-import com.pbpconverter.core.GameScanner
-import com.pbpconverter.core.ScannedFile
-import com.pbpconverter.core.SourceFile
+import com.fileorganiser.core.CueParser
+import com.fileorganiser.core.FileResolver
+import com.fileorganiser.core.Game
+import com.fileorganiser.core.GameScanner
+import com.fileorganiser.core.ScannedFile
+import com.fileorganiser.core.SourceFile
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.channels.SeekableByteChannel

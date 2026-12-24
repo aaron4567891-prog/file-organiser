@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 /** A file found while scanning, with its folder path relative to the scanned root. */
 data class ScannedFile<H>(

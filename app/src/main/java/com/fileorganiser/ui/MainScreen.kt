@@ -1,4 +1,4 @@
-package com.pbpconverter.ui
+package com.fileorganiser.ui
 
 import android.Manifest
 import android.net.Uri
@@ -63,14 +63,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.pbpconverter.R
-import com.pbpconverter.core.DiscFamily
-import com.pbpconverter.core.Game
-import com.pbpconverter.storage.SafDoc
-import com.pbpconverter.storage.SafStorage
-import com.pbpconverter.work.ConversionManager
-import com.pbpconverter.work.ConversionState
-import com.pbpconverter.work.TaskKind
+import com.fileorganiser.R
+import com.fileorganiser.core.DiscFamily
+import com.fileorganiser.core.Game
+import com.fileorganiser.storage.SafDoc
+import com.fileorganiser.storage.SafStorage
+import com.fileorganiser.work.ConversionManager
+import com.fileorganiser.work.ConversionState
+import com.fileorganiser.work.TaskKind
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)

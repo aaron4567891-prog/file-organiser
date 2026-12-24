@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals

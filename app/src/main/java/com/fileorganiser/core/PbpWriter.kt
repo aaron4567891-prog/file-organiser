@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

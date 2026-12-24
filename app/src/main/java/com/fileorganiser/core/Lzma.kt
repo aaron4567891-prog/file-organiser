@@ -1,4 +1,4 @@
-package com.pbpconverter.core
+package com.fileorganiser.core
 
 /**
  * Raw LZMA1 decoder (no header) for CHD hunks, which always use lc=3, lp=0, pb=2.

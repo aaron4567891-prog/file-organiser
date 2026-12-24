@@ -1,4 +1,4 @@
-package com.pbpconverter.ui
+package com.fileorganiser.ui
 
 import android.app.Application
 import android.content.Context
@@ -7,13 +7,13 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.pbpconverter.core.Game
-import com.pbpconverter.storage.Library
-import com.pbpconverter.storage.SafDoc
-import com.pbpconverter.storage.SafStorage
-import com.pbpconverter.work.ConversionManager
-import com.pbpconverter.work.ConversionOptions
-import com.pbpconverter.work.TaskKind
+import com.fileorganiser.core.Game
+import com.fileorganiser.storage.Library
+import com.fileorganiser.storage.SafDoc
+import com.fileorganiser.storage.SafStorage
+import com.fileorganiser.work.ConversionManager
+import com.fileorganiser.work.ConversionOptions
+import com.fileorganiser.work.TaskKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
