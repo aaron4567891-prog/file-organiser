@@ -1,6 +1,6 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# PBP Converter
+# File Organiser
 
 An Android app that finds multi-disc PlayStation games on your phone and either:
 

@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "PBP Converter"
+rootProject.name = "File Organiser"
 include(":app")

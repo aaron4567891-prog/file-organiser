@@ -125,7 +125,7 @@ fun MainScreen(vm: MainViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("PBP Converter", fontWeight = FontWeight.SemiBold) },
+                title = { Text("File Organiser", fontWeight = FontWeight.SemiBold) },
                 actions = {
                     if (ui.folder != null) {
                         IconButton(onClick = { vm.rescan() }, enabled = !ui.scanning) {
