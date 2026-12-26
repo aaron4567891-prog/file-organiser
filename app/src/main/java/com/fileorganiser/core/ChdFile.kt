@@ -21,6 +21,8 @@ class ChdFile private constructor(
     private val offsets: LongArray,
     private val crcs: IntArray?,
     val tracks: List<Track>,
+    /** Size of the image, when this is a DVD (2048-byte sectors, no tracks) rather than a CD. */
+    private val dvdBytes: Long?,
 ) {
     data class Track(
         val number: Int,
@@ -35,6 +37,45 @@ class ChdFile private constructor(
     )
 
     val name: String get() = file.name
+
+    /** The DVD image in this CHD, or null when it's a CD. */
+    val dvd: IsoImage? get() = dvdBytes?.let { IsoImage(name, it, hunkBytes) { DvdStream(it) } }
+
+    private inner class DvdStream(private val size: Long) : InputStream() {
+        private val channel = file.openChannel()
+        private val decoder = HunkDecoder()
+        private val buf = ByteArray(hunkBytes)
+        private var hunk = 0
+        private var done = 0L
+        private var pos = 0
+        private var limit = 0
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (pos == limit) {
+                if (done >= size) return -1
+                decoder.decode(hunk, readPacked(channel, hunk)).copyInto(buf)
+                hunk++
+                pos = 0
+                limit = minOf(hunkBytes.toLong(), size - done).toInt()
+                done += limit
+            }
+            val n = minOf(len, limit - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        override fun close() {
+            decoder.close()
+            channel.close()
+        }
+    }
     private val framesPerHunk = hunkBytes / FRAME_SIZE
 
     /** Streams [count] raw 2352-byte sectors from [startFrame]; [swap] byte-swaps CD audio. */
@@ -145,7 +186,11 @@ class ChdFile private constructor(
             if (type == NONE) {
                 System.arraycopy(packed, 0, out, 0, hunkBytes)
             } else {
-                unpack(codecs[type], packed)
+                when (codecs[type]) {
+                    "zlib" -> inflate(packed, 0, packed.size, out)
+                    "lzma" -> lzma.decode(packed, 0, packed.size, out, hunkBytes)
+                    else -> unpack(codecs[type], packed)
+                }
             }
             if (crcs != null && crc16(out, hunkBytes) != crcs[h]) corrupt("checksum mismatch in hunk $h")
             return out
@@ -201,6 +246,7 @@ class ChdFile private constructor(
         private const val NONE = 4
         private const val SELF = 5
         private val SUPPORTED = setOf("cdlz", "cdzl", "cdfl")
+        private val SUPPORTED_DVD = setOf("zlib", "lzma")
 
         private fun corrupt(what: String): Nothing = throw ConversionException("Corrupt CHD: $what")
 
@@ -222,16 +268,20 @@ class ChdFile private constructor(
             if ((104 until 124).any { h.get(it).toInt() != 0 }) {
                 throw ConversionException("${file.name} needs a parent CHD, which isn't supported")
             }
-            if (h.getInt(60) != FRAME_SIZE || hunkBytes !in FRAME_SIZE..(1 shl 22) || hunkBytes % FRAME_SIZE != 0) {
-                throw ConversionException("${file.name} is not a CD image")
+            val dvd = h.getInt(60) == IsoImage.SECTOR && hasTag(ch, metaOffset, "DVD ")
+            if (dvd) {
+                if (hunkBytes !in IsoImage.SECTOR..(1 shl 22) || hunkBytes % IsoImage.SECTOR != 0) corrupt("bad hunk size")
+            } else if (h.getInt(60) != FRAME_SIZE || hunkBytes !in FRAME_SIZE..(1 shl 22) || hunkBytes % FRAME_SIZE != 0) {
+                throw ConversionException("${file.name} is not a CD or DVD image")
             }
-            codecs.firstOrNull { it !in SUPPORTED }?.let {
+            if (!dvd) codecs.firstOrNull { it !in SUPPORTED }?.let {
                 throw ConversionException("${file.name} uses the unsupported CHD codec \"$it\"")
             }
             val hunks = (logicalBytes + hunkBytes - 1) / hunkBytes
-            if (hunks !in 1..1_000_000) corrupt("bad size")
+            if (hunks !in 1..8_000_000) corrupt("bad size")
             val hunkCount = hunks.toInt()
-            val tracks = readTracks(ch, metaOffset)
+            val tracks = if (dvd) emptyList() else readTracks(ch, metaOffset)
+            val dvdBytes = if (dvd) logicalBytes else null
             val types = ByteArray(hunkCount)
             val lengths = IntArray(hunkCount)
             val offsets = LongArray(hunkCount)
@@ -243,12 +293,16 @@ class ChdFile private constructor(
                     lengths[i] = hunkBytes
                     offsets[i] = (map.getInt(i * 4).toLong() and 0xFFFFFFFFL) * hunkBytes
                 }
-                return ChdFile(file, codecs, hunkBytes, hunkCount, types, lengths, offsets, null, tracks)
+                return ChdFile(file, codecs, hunkBytes, hunkCount, types, lengths, offsets, null, tracks, dvdBytes)
             }
 
             val crcs = IntArray(hunkCount)
             readCompressedMap(ch, mapOffset, hunkBytes, codecs.size, types, lengths, offsets, crcs)
-            ChdFile(file, codecs, hunkBytes, hunkCount, types, lengths, offsets, crcs, tracks)
+            // chdman lists codecs that a file may never use, so only the ones in use matter.
+            if (dvd) types.filter { it < NONE }.distinct().map { codecs[it.toInt()] }.firstOrNull { it !in SUPPORTED_DVD }?.let {
+                throw ConversionException("${file.name} uses the unsupported CHD codec \"$it\"")
+            }
+            ChdFile(file, codecs, hunkBytes, hunkCount, types, lengths, offsets, crcs, tracks, dvdBytes)
         }
 
         private fun readCompressedMap(
@@ -339,6 +393,17 @@ class ChdFile private constructor(
             if (crc16(raw.array(), raw.capacity()) != mapCrc) corrupt("hunk map checksum mismatch")
         }
 
+        private fun hasTag(ch: SeekableByteChannel, metaOffset: Long, wanted: String): Boolean {
+            var pos = metaOffset
+            var guard = 0
+            while (pos != 0L && guard++ < 1000) {
+                val head = ByteBuffer.wrap(ch.readAt(pos, 16))
+                if (String(head.array(), 0, 4, Charsets.US_ASCII) == wanted) return true
+                pos = head.getLong(8)
+            }
+            return false
+        }
+
         private fun readTracks(ch: SeekableByteChannel, metaOffset: Long): List<Track> {
             val tracks = mutableListOf<Track>()
             var pos = metaOffset
@@ -374,9 +439,9 @@ class ChdFile private constructor(
             c and 0xFFFF
         }
 
-        internal fun crc16(data: ByteArray, size: Int): Int {
-            var c = 0xFFFF
-            for (i in 0 until size) c = ((c shl 8) and 0xFFFF) xor CRC_TABLE[(c ushr 8) xor (data[i].toInt() and 0xFF)]
+        internal fun crc16(data: ByteArray, size: Int, offset: Int = 0, start: Int = 0xFFFF): Int {
+            var c = start
+            for (i in offset until offset + size) c = ((c shl 8) and 0xFFFF) xor CRC_TABLE[(c ushr 8) xor (data[i].toInt() and 0xFF)]
             return c
         }
     }

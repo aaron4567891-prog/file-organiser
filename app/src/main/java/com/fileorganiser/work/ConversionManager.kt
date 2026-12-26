@@ -15,6 +15,7 @@ import com.fileorganiser.core.DiscLayout
 import com.fileorganiser.core.DiscSerial
 import com.fileorganiser.core.DiscVerifier
 import com.fileorganiser.core.Game
+import com.fileorganiser.core.IsoImage
 import com.fileorganiser.core.PbpFile
 import com.fileorganiser.core.PbpWriter
 import com.fileorganiser.core.Target
@@ -165,7 +166,11 @@ object ConversionManager {
 
     // ---- conversion ------------------------------------------------------------------
 
-    private class Source(val layout: DiscLayout, val fileName: String)
+    /** One disc to convert: CD tracks, or the image of a DVD. */
+    private class Source(val cd: DiscLayout?, val dvd: IsoImage?, val fileName: String) {
+        val layout: DiscLayout get() = cd ?: error("$fileName is a DVD image, which can't become this format")
+        val bytes: Long get() = cd?.totalBytes ?: dvd!!.length
+    }
 
     private fun openDiscs(context: Context, library: Library, file: SafFile): List<Source> {
         val source = SafSourceFile(context.contentResolver, file)
@@ -174,9 +179,14 @@ object ConversionManager {
                 val text = SafStorage.readCueText(context.contentResolver, file) ?: error("Can't read ${file.name}")
                 listOf(DiscLayout.fromCue(CueParser.parse(text), library.resolverFor(context, file.dir)))
             }
-            "chd" -> listOf(DiscLayout.fromChd(ChdFile.open(source)))
+            "chd" -> {
+                val chd = ChdFile.open(source)
+                chd.dvd?.let { return listOf(Source(null, it, file.name)) }
+                listOf(DiscLayout.fromChd(chd))
+            }
             "pbp" -> PbpFile.open(source).discs.map { DiscLayout.fromPbp(it) }
             else -> {
+                if (IsoImage.isCooked(source)) return IsoImage.open(source).let { listOf(Source(it.cd, it.dvd, file.name)) }
                 val ccd = if (file.extension == "img") library.findFile(file.dir, "${file.baseName}.ccd") else null
                 if (ccd == null) listOf(DiscLayout.fromRawImage(source)) else {
                     val text = SafStorage.readCueText(context.contentResolver, ccd) ?: error("Can't read ${ccd.name}")
@@ -184,7 +194,7 @@ object ConversionManager {
                 }
             }
         }
-        return layouts.map { Source(it, file.name) }
+        return layouts.map { Source(it, null, file.name) }
     }
 
     /** One file being made: written as "name.part", then renamed. */
@@ -199,11 +209,18 @@ object ConversionManager {
             ?: task.library.dirUri(game.commonDir)
             ?: error("Output folder not found")
 
-        val names = when (task.kind) {
-            Target.PBP -> listOf(game.pbpName)
-            Target.CHD -> game.discNames().map { "$it.chd" }
-            else -> game.discNames().flatMap { listOf("$it.bin", "$it.cue") }
+        setStatus("Reading discs…")
+        val discs = game.discs.flatMap { openDiscs(context, task.library, it.file) }
+        if (discs.size != game.discCount) error("The files changed; rescan and try again")
+        val namesPerDisc = if (task.kind == Target.PBP) listOf(listOf(game.pbpName))
+        else game.discNames().mapIndexed { i, name ->
+            when {
+                task.kind == Target.CHD -> listOf("$name.chd")
+                discs[i].dvd != null -> listOf("$name.iso")
+                else -> listOf("$name.bin", "$name.cue")
+            }
         }
+        val names = namesPerDisc.flatten()
         if (names.distinctBy { it.lowercase() }.size != names.size) error("Two discs would get the same file name")
         val outputs = names.map { Output(it, SafStorage.findChild(context, outDir, it)) }
 
@@ -218,22 +235,24 @@ object ConversionManager {
             if (id in made) error("${o.name} was just made from another copy of this game")
         }
 
-        setStatus("Reading discs…")
-        val discs = game.discs.flatMap { openDiscs(context, task.library, it.file) }
-        if (discs.size != game.discCount) error("The files changed; rescan and try again")
         if (task.kind == Target.PBP) {
+            if (discs.any { it.dvd != null }) error("This isn't a PlayStation 1 disc, and PBP only works for those")
+            if (game.discs.any { it.file.extension !in setOf("cue", "chd", "pbp") && IsoImage.isCooked(SafSourceFile(context.contentResolver, it.file)) }) {
+                error("2048-byte ISOs can't become PBP")
+            }
             discs.forEach { d -> DiscSerial.ps1Problem(d.layout)?.let { error("${d.fileName} $it") } }
         }
         _state.update { it.copy(discCount = discs.size) }
 
+        val perDisc = outputs.iterator().let { o -> namesPerDisc.map { l -> l.map { o.next() } } }
         var completed = false
         try {
             for (o in outputs) {
                 SafStorage.findChild(context, outDir, "${o.name}.part")?.let { SafStorage.delete(context, it) }
                 o.uri = SafStorage.createFile(context, outDir, "${o.name}.part")
             }
-            val digests = writeAll(context, task, discs, outputs)
-            if (task.options.deleteOriginals) verifyAll(context, task.kind, discs, outputs, digests)
+            val digests = writeAll(context, task, discs, perDisc)
+            if (task.options.deleteOriginals) verifyAll(context, task.kind, discs, perDisc, digests)
 
             setStatus("Finishing…")
             for (o in outputs) {
@@ -266,9 +285,9 @@ object ConversionManager {
     }
 
     /** Writes every output's .part file; returns a hash of each source disc. */
-    private suspend fun writeAll(context: Context, task: Task, discs: List<Source>, outputs: List<Output>): List<ByteArray> {
+    private suspend fun writeAll(context: Context, task: Task, discs: List<Source>, outputs: List<List<Output>>): List<ByteArray> {
         val level = task.options.compressionLevel
-        val total = discs.sumOf { it.layout.totalBytes }
+        val total = discs.sumOf { it.bytes }
         val start = SystemClock.elapsedRealtime()
         fun report(disc: Int, done: Long) {
             val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
@@ -288,21 +307,26 @@ object ConversionManager {
                     ?: "PBPC%05d".format(((task.game.title.hashCode() and 0x7fffffff) % 10000 * 10L + i) % 100000)
                 PbpWriter.Disc(d.layout, serial)
             }
-            return SafStorage.openWriteChannel(context, outputs.single().uri!!).use { channel ->
+            return SafStorage.openWriteChannel(context, outputs.single().single().uri!!).use { channel ->
                 PbpWriter(level).write(channel, task.game.title, withSerials) { disc, done, _ -> report(disc, done) }
             }
         }
         var before = 0L
         return discs.mapIndexed { i, d ->
             val base = before
-            before += d.layout.totalBytes
+            before += d.bytes
             if (task.kind == Target.CHD) {
-                SafStorage.openWriteChannel(context, outputs[i].uri!!).use { channel ->
-                    ChdWriter(level).write(channel, d.layout) { report(i, base + it) }
+                SafStorage.openWriteChannel(context, outputs[i].single().uri!!).use { channel ->
+                    if (d.dvd != null) d.dvd.writeChd(channel, level) { report(i, base + it) }
+                    else ChdWriter(level).write(channel, d.layout) { report(i, base + it) }
+                }
+            } else if (d.dvd != null) {
+                SafStorage.openWriteChannel(context, outputs[i].single().uri!!).use { channel ->
+                    d.dvd.writeIso(channel) { report(i, base + it) }
                 }
             } else {
-                val bin = outputs[i * 2]
-                SafStorage.writeText(context, outputs[i * 2 + 1].uri!!, BinWriter.cueSheet(d.layout, bin.name))
+                val (bin, cue) = outputs[i]
+                SafStorage.writeText(context, cue.uri!!, BinWriter.cueSheet(d.layout, bin.name))
                 SafStorage.openWriteChannel(context, bin.uri!!).use { channel ->
                     BinWriter.write(channel, d.layout) { report(i, base + it) }
                 }
@@ -312,22 +336,29 @@ object ConversionManager {
 
     /** Reads every .part file back and compares it with its source; throws on any difference. */
     private suspend fun verifyAll(
-        context: Context, kind: Target, discs: List<Source>, outputs: List<Output>, digests: List<ByteArray>,
+        context: Context, kind: Target, discs: List<Source>, outputs: List<List<Output>>, digests: List<ByteArray>,
     ) {
         fun source(o: Output) = SafStorage.source(context, o.uri!!, o.name)
         val written = when (kind) {
-            Target.PBP -> PbpFile.open(source(outputs.single())).discs.map { DiscLayout.fromPbp(it) }
-            Target.CHD -> outputs.map { DiscLayout.fromChd(ChdFile.open(source(it))) }
-            else -> outputs.chunked(2).map { (bin, cue) ->
-                val text = SafStorage.readText(context.contentResolver, cue.uri!!) ?: error("Can't read ${cue.name}")
-                DiscLayout.fromCue(CueParser.parse(text)) { name -> source(bin).takeIf { name == bin.name } }
+            Target.PBP -> PbpFile.open(source(outputs.single().single())).discs.map { Source(DiscLayout.fromPbp(it), null, "") }
+            Target.CHD -> outputs.map { ChdFile.open(source(it.single())) }
+                .map { chd -> chd.dvd.let { Source(if (it == null) DiscLayout.fromChd(chd) else null, it, chd.name) } }
+            else -> outputs.map { files ->
+                val main = source(files.first())
+                if (files.size == 1) Source(null, IsoImage(main.name, main.length, open = main::openStream), main.name) else {
+                    val text = SafStorage.readText(context.contentResolver, files[1].uri!!) ?: error("Can't read ${files[1].name}")
+                    Source(DiscLayout.fromCue(CueParser.parse(text)) { name -> main.takeIf { name == main.name } }, null, main.name)
+                }
             }
         }
         if (written.size != discs.size) error("Verification failed: wrong number of discs; the originals were kept")
-        written.forEachIndexed { i, layout ->
-            DiscVerifier.verify(layout, discs[i].layout, digests[i]) { p ->
+        written.forEachIndexed { i, new ->
+            val report = { p: Float ->
                 _state.update { it.copy(status = "Checking the new files", progress = (i + p) / discs.size, bytesPerSecond = 0) }
             }
+            val old = discs[i]
+            if (old.dvd == null) DiscVerifier.verify(new.layout, old.layout, digests[i], report)
+            else old.dvd.verify(new.dvd ?: error("Verification failed; the originals were kept"), digests[i], report)
         }
     }
 

@@ -15,12 +15,12 @@ data class ScannedFile<H>(
 enum class Target(val label: String) {
     PBP("PBP"),
     CHD("CHD"),
-    BIN("BIN/CUE"),
+    BIN("BIN/CUE or ISO"),
     M3U("M3U"),
 }
 
 enum class DiscFamily(val label: String) {
-    CUE("CUE/BIN"),
+    CUE("CUE/BIN/ISO"),
     CHD("CHD"),
     PBP("PBP"),
     GDI("Dreamcast GDI"),
@@ -56,12 +56,12 @@ data class Game<H>(
     fun blockerFor(target: Target): String? = when {
         target == Target.M3U -> null
         family == DiscFamily.GDI || family == DiscFamily.CDI -> "Dreamcast discs only work with M3U"
-        family == DiscFamily.CUE && discs.any { it.file.extension != "cue" && it.file.size % RAW_SECTOR_SIZE != 0L } ->
-            "2048-byte ISO images can't be converted"
+        target == Target.PBP && family == DiscFamily.CUE &&
+            discs.any { it.file.extension != "cue" && it.file.size % RAW_SECTOR_SIZE != 0L } -> "2048-byte ISOs can't become PBP"
         target == Target.PBP && family == DiscFamily.PBP && discs.size == 1 -> "Already PBP"
         target == Target.PBP && discCount > PbpWriter.MAX_DISCS -> "A PBP holds at most ${PbpWriter.MAX_DISCS} discs"
         target == Target.CHD && family == DiscFamily.CHD -> "Already CHD"
-        target == Target.BIN && family == DiscFamily.CUE -> "Already BIN/CUE"
+        target == Target.BIN && family == DiscFamily.CUE -> "Already BIN/CUE or ISO"
         else -> null
     }
 

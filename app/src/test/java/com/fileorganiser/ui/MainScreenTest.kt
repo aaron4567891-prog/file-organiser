@@ -75,9 +75,9 @@ class MainScreenTest {
         compose.onNodeWithText("Convert…").performClick()
         compose.onNodeWithText("To PBP (1)").assertIsEnabled()
         compose.onNodeWithText("To CHD (0)").assertIsNotEnabled()
-        compose.onNodeWithText("To BIN/CUE (1)").performClick()
+        compose.onNodeWithText("To BIN/CUE or ISO (1)").performClick()
         compose.onNodeWithText("Delete originals after converting?").assertExists()
-        compose.onNodeWithText("its BIN/CUE files", substring = true).assertExists()
+        compose.onNodeWithText("its BIN/CUE or ISO files", substring = true).assertExists()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(false, ConversionManager.state.value.running)
 

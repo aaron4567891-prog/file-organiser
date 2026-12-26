@@ -24,6 +24,15 @@ class DiscLayout private constructor(
         /** [sectors] sectors of a disc inside a PBP. */
         data class PbpRange(val disc: PbpFile.Disc, override val sectors: Long) : Segment()
 
+        /** 2048-byte sectors of an .iso, turned into full CD sectors of the given [mode]. */
+        data class CookedRange(val file: SourceFile, val mode: Int, override val sectors: Long) : Segment() {
+            fun openStream(first: Long): InputStream {
+                val input = file.openStream().buffered(1 shl 20)
+                input.skipFully(first * IsoImage.SECTOR)
+                return CookedStream(input, first, mode)
+            }
+        }
+
         /** Silence / empty sectors that exist on the disc but not in any file (cue PREGAP). */
         data class Zero(override val sectors: Long) : Segment()
     }
@@ -64,6 +73,8 @@ class DiscLayout private constructor(
                 val buf = ByteArray(RAW_SECTOR_SIZE)
                 if (seg is Segment.ChdRange) {
                     seg.chd.openStream(seg.startSector + (lba - base), 1, seg.swap).use { it.readUpTo(buf) }
+                } else if (seg is Segment.CookedRange) {
+                    seg.openStream(lba - base).use { it.readUpTo(buf) }
                 } else if (seg is Segment.PbpRange) {
                     seg.disc.openStream(lba - base).use { it.readUpTo(buf) }
                 } else if (seg is Segment.FileRange) {
@@ -169,11 +180,17 @@ class DiscLayout private constructor(
         fun fromPbp(disc: PbpFile.Disc): DiscLayout =
             DiscLayout(listOf(Segment.PbpRange(disc, disc.totalSectors)), disc.tracks)
 
+        /** A CD game stored as a 2048-byte .iso: one data track. */
+        fun fromIso(file: SourceFile, mode: Int): DiscLayout = DiscLayout(
+            listOf(Segment.CookedRange(file, mode, file.length / IsoImage.SECTOR)),
+            listOf(TrackInfo(1, TrackType.DATA, 0, 0)),
+        )
+
         /** A bare .bin/.img/.iso with no cue: one raw MODE2/2352 data track. */
         fun fromRawImage(file: SourceFile): DiscLayout {
             if (file.length == 0L || file.length % RAW_SECTOR_SIZE != 0L) {
                 throw ConversionException(
-                    "${file.name} is not a raw 2352-byte sector image (2048-byte .iso files can't be converted)"
+                    "${file.name} is not a raw 2352-byte sector image or a 2048-byte .iso"
                 )
             }
             val sectors = file.length / RAW_SECTOR_SIZE
@@ -242,6 +259,8 @@ class SectorReader internal constructor(private val segments: List<DiscLayout.Se
         remainingInSegment = seg.sectors
         if (seg is DiscLayout.Segment.ChdRange) {
             stream = seg.chd.openStream(seg.startSector, seg.sectors, seg.swap)
+        } else if (seg is DiscLayout.Segment.CookedRange) {
+            stream = seg.openStream(0)
         } else if (seg is DiscLayout.Segment.PbpRange) {
             stream = seg.disc.openStream(0)
         } else if (seg is DiscLayout.Segment.FileRange) {

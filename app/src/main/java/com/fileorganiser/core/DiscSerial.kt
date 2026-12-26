@@ -19,6 +19,12 @@ object DiscSerial {
         null
     }
 
+    fun isPs2(layout: DiscLayout): Boolean = try {
+        readSystemCnf(layout)?.let { Regex("""BOOT2\s*=""").containsMatchIn(it) } ?: false
+    } catch (e: Exception) {
+        false
+    }
+
     /** Why this disc can't be a PBP (which only holds PS1 games), or null when it's a PS1 disc. */
     fun ps1Problem(layout: DiscLayout): String? {
         val other = "isn't a PlayStation 1 disc, and PBP only works for those"

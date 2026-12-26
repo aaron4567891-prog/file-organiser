@@ -37,17 +37,12 @@ class ChdWriter(
         val metadata = spans.map { s ->
             val type = if (s.track.type == TrackType.AUDIO) "AUDIO" else "MODE${layout.dataMode(s.track)}_RAW"
             val pregap = s.track.start - s.first
-            ("TRACK:${s.track.number} TYPE:$type SUBTYPE:NONE FRAMES:${s.sectors} PREGAP:$pregap " +
-                "PGTYPE:${if (pregap > 0) "V$type" else "MODE1"} PGSUB:RW POSTGAP:0\u0000").toByteArray(Charsets.US_ASCII)
+            ChdFormat.Metadata("CHT2", ("TRACK:${s.track.number} TYPE:$type SUBTYPE:NONE FRAMES:${s.sectors} PREGAP:$pregap " +
+                "PGTYPE:${if (pregap > 0) "V$type" else "MODE1"} PGSUB:RW POSTGAP:0\u0000").toByteArray(Charsets.US_ASCII))
         }
         val mapSize = if (compressed) 0 else hunkCount * 4
         val metaOffset = HEADER_SIZE + mapSize
-        var pos = metaOffset.toLong()
-        metadata.forEachIndexed { i, m ->
-            val next = if (i < metadata.lastIndex) pos + 16 + m.size else 0L
-            writer.writeAt(pos, ByteBuffer.allocate(16 + m.size).put(TAG).putInt((1 shl 24) or m.size).putLong(next).put(m).array())
-            pos += 16 + m.size
-        }
+        var pos = ChdFormat.writeMetadata(writer, metaOffset.toLong(), metadata)
         if (!compressed) { // stored hunks are addressed in whole hunks
             val aligned = (pos + HUNK_SIZE - 1) / HUNK_SIZE * HUNK_SIZE
             writer.writeZeros(pos, aligned - pos)
@@ -58,10 +53,10 @@ class ChdWriter(
         // --- hunks
         val sectorDigest = MessageDigest.getInstance("SHA-256")
         val rawDigest = MessageDigest.getInstance("SHA-1")
-        val types = IntArray(hunkCount)
+        val types = ByteArray(hunkCount)
         val lengths = IntArray(hunkCount)
         val offsets = LongArray(hunkCount)
-        val crcs = IntArray(hunkCount)
+        val crcs = ShortArray(hunkCount)
         val batch = parallelism * 4
         val buffers = Array(batch) { ByteArray(HUNK_SIZE) }
         val audio = BooleanArray(batch)
@@ -83,7 +78,7 @@ class ChdWriter(
                         (0 until n).map { i -> async(Dispatchers.Default) { packers[i].pack(buffers[i], audio[i]) } }.awaitAll()
                     }
                     for (p in packed) {
-                        types[hunk] = p.type; lengths[hunk] = p.data.size; offsets[hunk] = pos; crcs[hunk] = p.crc
+                        types[hunk] = p.type.toByte(); lengths[hunk] = p.data.size; offsets[hunk] = pos; crcs[hunk] = p.crc.toShort()
                         writer.writeAt(pos, p.data)
                         pos += p.data.size
                         hunk++
@@ -99,7 +94,7 @@ class ChdWriter(
         val mapOffset: Long
         if (compressed) {
             mapOffset = pos
-            writer.writeAt(pos, compressedMap(types, lengths, offsets, crcs, firstOffset))
+            writer.writeAt(pos, ChdFormat.compressedMap(types, lengths, crcs, firstOffset))
         } else {
             mapOffset = HEADER_SIZE.toLong()
             val map = ByteBuffer.allocate(mapSize)
@@ -107,20 +102,10 @@ class ChdWriter(
             writer.writeAt(mapOffset, map.array())
         }
 
-        // --- header; the overall hash covers the data plus every (sorted) metadata hash
-        val rawSha1 = rawDigest.digest()
-        val overall = MessageDigest.getInstance("SHA-1").apply { update(rawSha1) }
-        metadata.map { TAG + MessageDigest.getInstance("SHA-1").digest(it) }
-            .sortedBy { h -> h.joinToString("") { "%02x".format(it) } }
-            .forEach { overall.update(it) }
-        val header = ByteBuffer.allocate(HEADER_SIZE)
-            .put("MComprHD".toByteArray(Charsets.US_ASCII)).putInt(HEADER_SIZE).putInt(5)
-        CODECS.forEach { header.put(if (compressed) it.toByteArray(Charsets.US_ASCII) else ByteArray(4)) }
-        header.putInt(0)
-            .putLong(frames * FRAME_SIZE).putLong(mapOffset).putLong(metaOffset.toLong())
-            .putInt(HUNK_SIZE).putInt(FRAME_SIZE)
-            .put(rawSha1).put(overall.digest())
-        writer.writeAt(0, header.array())
+        ChdFormat.writeHeader(
+            writer, if (compressed) CODECS else emptyList(), frames * FRAME_SIZE, mapOffset, HUNK_SIZE, FRAME_SIZE,
+            rawDigest.digest(), metadata, metaOffset.toLong(),
+        )
         return sectorDigest.digest()
     }
 
@@ -227,45 +212,17 @@ class ChdWriter(
         fun close() = deflater.end()
     }
 
-    private fun compressedMap(types: IntArray, lengths: IntArray, offsets: LongArray, crcs: IntArray, first: Long): ByteArray {
-        val lengthBits = 32 - Integer.numberOfLeadingZeros(lengths.maxOrNull() ?: 0)
-        val out = ByteArrayOutputStream()
-        var acc = 0L
-        var count = 0
-        fun put(v: Int, bits: Int) {
-            acc = (acc shl bits) or (v.toLong() and ((1L shl bits) - 1))
-            count += bits
-            while (count >= 8) { count -= 8; out.write((acc ushr count).toInt()) }
-        }
-        repeat(16) { put(4, 4) }      // Huffman tree: all 16 symbols are 4 bits, so codes equal symbols
-        types.forEach { put(it, 4) }
-        val raw = ByteBuffer.allocate(types.size * 12)
-        for (i in types.indices) {
-            if (types[i] != NONE) put(lengths[i], lengthBits)
-            put(crcs[i], 16)
-            raw.putInt((types[i] shl 24) or lengths[i])
-                .putShort((offsets[i] shr 32).toShort()).putInt(offsets[i].toInt()).putShort(crcs[i].toShort())
-        }
-        if (count > 0) put(0, 8 - count)
-        val packed = out.toByteArray()
-        return ByteBuffer.allocate(16 + packed.size).putInt(packed.size)
-            .putShort((first shr 32).toShort()).putInt(first.toInt())
-            .putShort(ChdFile.crc16(raw.array(), raw.capacity()).toShort())
-            .put(lengthBits.toByte()).put(0).put(0).put(0).put(packed).array()
-    }
-
     private companion object {
         const val FRAME_SIZE = RAW_SECTOR_SIZE + 96
         const val HUNK_FRAMES = 8
         const val HUNK_SIZE = HUNK_FRAMES * FRAME_SIZE
-        const val HEADER_SIZE = 124
+        const val HEADER_SIZE = ChdFormat.HEADER_SIZE
         const val ECC_START = 0x81C
         const val LZMA = 0
         const val DEFLATE = 1
         const val FLAC = 2
-        const val NONE = 4
+        const val NONE = ChdFormat.NONE
         val CODECS = listOf("cdlz", "cdzl", "cdfl")
-        val TAG = "CHT2".toByteArray(Charsets.US_ASCII)
 
         fun padded(sectors: Long) = (sectors + 3) / 4 * 4
     }

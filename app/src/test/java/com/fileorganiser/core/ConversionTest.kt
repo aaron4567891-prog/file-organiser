@@ -142,6 +142,21 @@ class ConversionTest {
         assertNotNull(DiscSerial.ps1Problem(disc()))
     }
 
+    /** CD sectors made from an .iso must equal ones checked against real pressed discs' rules. */
+    @Test
+    fun cookedSectorsHaveValidChecksums() {
+        val f = File(tmp.newFolder(), "x.iso").apply { writeBytes(ByteArray(2048 * 3) { (it * 7).toByte() }) }
+        for (mode in 1..2) {
+            val s = DiscLayout.fromIso(FileSource(f), mode).readSector(2)!!
+            assertEquals(listOf(0, 2, 2, mode), (12..15).map { s[it].toInt() })
+            // A CRC over data followed by its own checksum comes out as zero.
+            var c = 0
+            val range = if (mode == 1) 0 until 2068 else 16 until 2076
+            for (i in range) { c = c xor (s[i].toInt() and 0xFF); repeat(8) { c = (c ushr 1) xor (if (c and 1 != 0) 0xD8018001.toInt() else 0) } }
+            assertEquals(0, c)
+        }
+    }
+
     @Test
     fun verifierNoticesDamage() {
         val source = disc()
@@ -163,6 +178,13 @@ class ConversionTest {
             val f = File(dir!!, "level$level.chd")
             f.delete()
             toChd(disc(), level, f)
+            val data = ByteArray(2048 * 333).also { Random(5).nextBytes(it) }
+            data.fill(7, 100_000, 400_000)
+            File(dir, "dvd.iso").writeBytes(data)
+            for (hunk in listOf(2048, 4096)) {
+                val dvd = File(dir, "dvd$hunk-$level.chd").apply { delete() }
+                writing(dvd) { IsoImage("x", data.size.toLong(), hunk) { data.inputStream() }.writeChd(it, level) }
+            }
         }
     }
 

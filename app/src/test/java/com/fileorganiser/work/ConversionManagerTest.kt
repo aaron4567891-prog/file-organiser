@@ -236,12 +236,49 @@ class ConversionManagerTest {
         }
     }
 
+    /** A 2048-byte .iso; [sectors] = 147 * n also fits raw sectors, which must not confuse anything. */
+    private fun iso(name: String, system: String, sectors: Int): ByteArray {
+        val b = ByteArray(sectors * 2048).also { Random(4).nextBytes(it) }
+        b.fill(0, 40 * 2048, 60 * 2048)
+        b.fill(0, 16 * 2048, 17 * 2048)
+        "\u0001CD001\u0001\u0000$system".toByteArray().copyInto(b, 16 * 2048)
+        File(tmp.root, name).writeBytes(b)
+        return b
+    }
+
+    @Test
+    fun isosBecomeChdsAndBack() {
+        for (sectors in listOf(147 * 2, 301)) {
+            tmp.root.listFiles()!!.forEach { it.deleteRecursively() }
+            val psp = iso("Psp.iso", "PSP GAME", sectors)
+            assertTrue(run(Target.PBP, delete = true).none { it.success })
+            assertEquals(listOf("Psp.iso"), files())
+            assertTrue(run(Target.CHD, delete = true).single().let { it.success && "deleted" in it.message })
+            assertEquals(listOf("Psp.chd"), files())
+            assertTrue(run(Target.PBP, delete = true).none { it.success })
+            assertTrue(run(Target.BIN, delete = true).single().success)
+            assertEquals(listOf("Psp.iso"), files())
+            assertTrue(psp.contentEquals(File(tmp.root, "Psp.iso").readBytes()))
+
+            // A CD game gets full CD sectors around the same data.
+            tmp.root.listFiles()!!.forEach { it.deleteRecursively() }
+            val cd = iso("Cd.iso", "SEGA", sectors)
+            assertTrue(run(Target.CHD, delete = true).single().success)
+            assertTrue(run(Target.BIN, delete = true).single().success)
+            assertEquals(listOf("Cd.bin", "Cd.cue"), files())
+            val raw = File(tmp.root, "Cd.bin").readBytes()
+            assertEquals(sectors * RAW_SECTOR_SIZE, raw.size)
+            for (s in 0 until sectors) for (i in 0 until 2048) assertEquals(cd[s * 2048 + i], raw[s * RAW_SECTOR_SIZE + 16 + i])
+        }
+    }
+
     @Test
     fun unsupportedFilesFailWithoutLosingAnything() {
         put("W.wav", "x")
         put("W.cue", "FILE \"W.wav\" WAVE\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n")
         put("Bad.chd", "not a chd"); put("Bad2.pbp", "not a pbp")
-        File(tmp.root, "Cooked.iso").writeBytes(ByteArray(2048 * 20))
+        File(tmp.root, "Wii.iso").writeBytes(ByteArray(2048 * 20).also { byteArrayOf(0x5D, 0x1C, 0x9E.toByte(), 0xA3.toByte()).copyInto(it, 0x18) })
+        File(tmp.root, "Cube.iso").writeBytes(ByteArray(2048 * 20).also { byteArrayOf(0xC2.toByte(), 0x33, 0x9F.toByte(), 0x3D).copyInto(it, 0x1C) })
         val before = files()
         for (t in listOf(Target.PBP, Target.CHD, Target.BIN)) {
             assertTrue(run(t, delete = true).none { it.success })

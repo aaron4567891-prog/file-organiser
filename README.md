@@ -10,16 +10,18 @@ An Android app that finds disc-based games on your phone and:
 
 ## What it supports
 
-| Input                              | M3U | PBP (PS1 only) | CHD | BIN/CUE |
+| Input                              | M3U | PBP (PS1 only) | CHD | BIN/CUE or ISO |
 | ---------------------------------- | --- | --- | --- | --- |
 | `.cue` + `.bin` (single or split-track bins) | ✓ | ✓ | ✓ | already |
 | Raw 2352-byte `.bin` / `.img` / `.iso` without a cue (an `.img` uses its `.ccd` if there is one) | ✓ | ✓ | ✓ | already |
-| `.chd` (CD images, v5, the `chdman createcd` default codecs) | ✓ | ✓ | already | ✓ |
+| `.chd` (v5; CD images with the `chdman createcd` default codecs, DVD images with deflate or LZMA) | ✓ | ✓ | already | ✓ |
 | `.pbp`, one or more discs          | ✓ | merges separate discs | ✓ | ✓ |
 | Dreamcast `.gdi` / `.cdi`          | ✓ | — | — | — |
-| 2048-byte "cooked" `.iso`          | ✓ | — | — | — |
+| 2048-byte `.iso` (PS2, PSP, CD games) | ✓ | — | ✓ | already |
 
-Emulators only accept PS1 games as PBP, so other consoles' discs are refused there. CD games for other consoles (Saturn, Sega CD, PC Engine CD…) can still become CHD or BIN/CUE. Not supported: cues with WAV/MP3 tracks, encrypted PBPs from the PlayStation Store, and DVD images.
+Emulators only accept PS1 games as PBP, so other consoles' discs are refused there. CD games for other consoles (Saturn, Sega CD, PC Engine CD…) can still become CHD or BIN/CUE. Not supported: cues with WAV/MP3 tracks, encrypted PBPs from the PlayStation Store, and GameCube, Wii and Xbox ISOs (their emulators can't open CHD).
+
+PS2 and PSP ISOs become DVD CHDs, as `chdman createdvd` makes, and convert back to the identical ISO. An ISO of a CD game becomes a CD CHD, and comes back as BIN/CUE.
 
 Discs are grouped by name: `Game (USA) (Disc 1)`, `[Disc 2 of 2]`, `- CD1`, `(Disc A)` and so on, including when each disc sits in its own subfolder. A second copy of a disc is shown as a duplicate and left alone; a full second copy in another folder is listed as a game of its own.
 
