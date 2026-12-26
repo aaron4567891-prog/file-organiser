@@ -40,7 +40,7 @@ PBP files made here have been booted in **DuckStation** and **RetroArch** (PCSX 
 
 An archive holding one file or one folder is extracted next to itself; anything else gets a folder named after the archive. Files get their names only once the whole archive has been read without errors, so a damaged or incomplete archive leaves nothing behind. Not supported: archives with a password, and zips split into `.z01` parts.
 
-**Zip files…** makes zips from any files and folders you tick. With one zip each, files with the same name share a zip, and so do a `.cue` or `.gdi` and its tracks. **Select all** leaves saved games (`.srm`, `.sav`…) out, because emulators look for them next to the game. Zips suit cartridge games; most emulators can't open disc games in a zip, so use CHD for those.
+The **File browser** button makes zips from any files and folders you tick. With one zip each, files with the same name share a zip, and so do a `.cue` or `.gdi` and its tracks. **Select all** leaves saved games (`.srm`, `.sav`…) out, because emulators look for them next to the game. Zips suit cartridge games; most emulators can't open disc games in a zip, so use CHD for those.
 
 Leave the zips of arcade sets (MAME, FBNeo) alone: those emulators need them zipped.
 
@@ -49,14 +49,14 @@ Leave the zips of arcade sets (MAME, FBNeo) alone: those emulators need them zip
 The menu has five sections: along the bottom in portrait, at the side in landscape.
 
 - **Games**: your games. Search, filter, tap to select, or use the arrow to see a game's files. Once something is selected, **M3U** makes playlists and **Convert** lets you pick a format.
-- **Archives**: the archives in your folder. Select some, or all of them, and tap **Extract**. **Zip files…** makes new ones; its originals are only deleted if you ask for it, after each zip has been read back. With **Delete archives** on, an archive is removed once everything is out of it; if the app can't be sure that it was complete, or it holds links, the archive is kept.
+- **Archives**: the archives in your folder. Select some, or all of them, and tap **Extract**. **File browser** makes new ones; its originals are only deleted if you ask for it, after each zip has been read back. With **Delete archives** on, an archive is removed once everything is out of it; if the app can't be sure that it was complete, or it holds links, the archive is kept.
 - **Tidy up**: broken playlists, duplicate discs, and games found in more than one folder.
 - **Activity**: what's converting now and how earlier jobs went. Conversion carries on in the background with a notification and can be cancelled.
 - **Settings**: folders, compression, replacing files and deleting originals.
 
 To start, tap **Choose games folder** and pick the folder that holds your games (subfolders are scanned up to 6 levels deep). Then use **Select all** to convert or extract everything in it.
 
-The built-in picker shows internal storage and SD cards. Tap **Use this folder** for a whole folder, or tick single games or archives to have just those selected; the folder button in **Games** and **Archives** opens it again. It needs Android's "all files access" permission. Without that, **Use Android's picker instead** still works, for everything except making zips.
+The built-in file browser shows internal storage and SD cards. Tap **Use this folder** for a whole folder, or tick single games or archives to have just those selected; the folder button in **Games** and **Archives** opens it again. It needs Android's "all files access" permission. Without that, **Use Android's picker instead** still works, for everything except making zips.
 
 PBP compresses less than CHD, so a PBP made from CHDs is usually bigger (Dragon Valor: 502 MB of CHD became 659 MB). If your emulator reads CHD, an `.m3u` saves space.
 

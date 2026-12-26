@@ -71,10 +71,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /** What the picker is opened for. */
-internal enum class PickFor(val title: String, val hint: String) {
-    GAMES("Choose games", "A whole folder, or tick single files"),
-    OUTPUT("Save converted files in", "Pick a folder"),
-    ZIP("Choose what to zip", "Tick files and folders"),
+internal enum class PickFor(val hint: String) {
+    GAMES("Pick a games folder, or tick files"),
+    OUTPUT("Choose where to save converted files"),
+    ZIP("Tick files and folders to zip"),
 }
 
 /** Asks for access to the storage when needed, then shows [FileBrowser]. */
@@ -185,7 +185,7 @@ internal fun FileBrowser(
     BackHandler { if (dir == null || (dir == volume?.dir && volumes.size == 1)) onClose() else up() }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(purpose.title, purpose.hint) {
+        ScreenHeader("File browser", purpose.hint) {
             val all = if (purpose == PickFor.ZIP) listing?.getOrNull()?.usable.orEmpty().filterNot(::isSave).map { it.name }.toSet() else emptySet()
             if (all.isNotEmpty()) TextButton(onClick = { ticked = if (ticked == all) emptySet() else all }) {
                 Text(if (ticked == all) "Select none" else "Select all")

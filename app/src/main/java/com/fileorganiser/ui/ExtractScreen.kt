@@ -74,12 +74,12 @@ internal fun ExtractScreen(ui: UiState, actions: AppActions) {
                 ui.folder == null -> EmptyState(R.drawable.ic_archive, "Nothing to extract yet", "Choose your games folder first.") {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Button(onClick = actions.pickFolder) { Text("Choose games folder") }
-                        TextButton(onClick = actions.pickToZip) { Text("Zip files…") }
+                        TextButton(onClick = actions.pickToZip) { Text("File browser") }
                     }
                 }
                 archives.isEmpty() -> EmptyState(
-                    R.drawable.ic_archive, "No archives", "Zip, RAR, 7z and tar files in your games folder show up here, ready to extract.",
-                ) { FilledTonalButton(onClick = actions.pickToZip) { Text("Zip files…") } }
+                    R.drawable.ic_archive, "No archives", "Zip, RAR, 7z and tar files in your games folder show up here, ready to extract. Make zips in the file browser.",
+                ) { FilledTonalButton(onClick = actions.pickToZip) { Text("File browser") } }
                 else -> LazyVerticalGrid(
                     GridCells.Adaptive(340.dp),
                     Modifier.fillMaxSize(),
@@ -88,9 +88,9 @@ internal fun ExtractScreen(ui: UiState, actions: AppActions) {
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Column {
-                            FilledTonalButton(onClick = actions.pickToZip) { Text("Zip files…") }
+                            FilledTonalButton(onClick = actions.pickToZip) { Text("File browser") }
                             Text(
-                                "Leave arcade games (MAME, FinalBurn Neo) zipped. Their emulators need the zip.",
+                                "Make zips in the file browser. Leave arcade games (MAME, FinalBurn Neo) zipped. Their emulators need the zip.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
