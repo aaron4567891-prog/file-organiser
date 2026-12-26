@@ -11,15 +11,27 @@ data class ScannedFile<H>(
     val baseName: String get() = name.substringBeforeLast('.')
 }
 
+/** What the app can make out of a game. */
+enum class Target(val label: String) {
+    PBP("PBP"),
+    CHD("CHD"),
+    BIN("BIN/CUE"),
+    M3U("M3U"),
+}
+
 enum class DiscFamily(val label: String) {
     CUE("CUE/BIN"),
     CHD("CHD"),
     PBP("PBP"),
+    GDI("Dreamcast GDI"),
+    CDI("Dreamcast CDI"),
 }
 
 data class Disc<H>(
     val file: ScannedFile<H>,
     val number: Int?,
+    /** Discs inside this one file; only a PBP can hold more than one. */
+    val count: Int = 1,
 )
 
 data class Game<H>(
@@ -29,23 +41,44 @@ data class Game<H>(
     /** The deepest folder that contains every disc; the .m3u goes here. */
     val commonDir: List<String>,
     val hasPbp: Boolean,
+    /** Extra copies of discs already in [discs]. They're shown, but never used or deleted. */
+    val duplicates: List<ScannedFile<H>> = emptyList(),
+    /** Folders holding another complete copy, listed as a game of its own. */
+    val otherCopies: List<List<String>> = emptyList(),
 ) {
-    val id: String get() = (commonDir + title + family.name).joinToString("/")
-    val isMultiDisc: Boolean get() = discs.size > 1
-    /** True when two files claim to be the same disc (e.g. a second copy in another folder). */
-    val hasDuplicateDiscs: Boolean get() = isMultiDisc && discs.map { it.number }.let { it.toSet().size != it.size }
+    val id: String get() = discs.first().file.let { (it.dir + it.name).joinToString("/") }
+    val discCount: Int get() = discs.sumOf { it.count }
+    val isMultiDisc: Boolean get() = discCount > 1
     val playlistName: String get() = "${safeFileName(title)}.m3u"
     val pbpName: String get() = "${safeFileName(title)}.pbp"
 
-    /** Why this game can't become a PBP, or null if it can. */
-    val pbpBlocker: String?
-        get() = when {
-            family == DiscFamily.PBP -> "Already PBP"
-            discs.size > PbpWriter.MAX_DISCS -> "More than ${PbpWriter.MAX_DISCS} discs"
-            family == DiscFamily.CUE && discs.any { it.file.extension != "cue" && it.file.size % RAW_SECTOR_SIZE != 0L } ->
-                "2048-byte ISO images can't be converted to PBP"
-            else -> null
+    /** Why this game can't be turned into [target], or null if it can. */
+    fun blockerFor(target: Target): String? = when {
+        target == Target.M3U -> null
+        family == DiscFamily.GDI || family == DiscFamily.CDI -> "Dreamcast discs only work with M3U"
+        family == DiscFamily.CUE && discs.any { it.file.extension != "cue" && it.file.size % RAW_SECTOR_SIZE != 0L } ->
+            "2048-byte ISO images can't be converted"
+        target == Target.PBP && family == DiscFamily.PBP && discs.size == 1 -> "Already PBP"
+        target == Target.PBP && discCount > PbpWriter.MAX_DISCS -> "A PBP holds at most ${PbpWriter.MAX_DISCS} discs"
+        target == Target.CHD && family == DiscFamily.CHD -> "Already CHD"
+        target == Target.BIN && family == DiscFamily.CUE -> "Already BIN/CUE"
+        else -> null
+    }
+
+    /** File name (without extension) for every disc when each becomes a file of its own. */
+    fun discNames(): List<String> {
+        var n = 0
+        return discs.flatMap { d ->
+            (1..d.count).map {
+                n++
+                when {
+                    d.count == 1 && !GameScanner.isGenericName(d.file.baseName) -> d.file.baseName
+                    discCount == 1 -> safeFileName(title)
+                    else -> "${safeFileName(title)} (Disc ${if (d.count == 1) d.number ?: n else n})"
+                }
+            }
         }
+    }
 
     /** Playlist lines: each disc path relative to [commonDir]. */
     fun playlistLines(): List<String> = discs.map { d ->
@@ -58,7 +91,7 @@ fun safeFileName(name: String): String =
 
 object GameScanner {
 
-    private val DISC_EXTENSIONS = setOf("cue", "chd", "pbp", "iso", "img", "bin")
+    private val DISC_EXTENSIONS = setOf("cue", "chd", "pbp", "iso", "img", "bin", "gdi", "cdi")
 
     private val BRACKETED = Regex(
         """\s*[(\[]\s*(?:disc|disk|cd)\s*([0-9]{1,2}|[a-d])(?:\s*(?:of|/)\s*[0-9]{1,2})?\s*[)\]]""",
@@ -81,56 +114,104 @@ object GameScanner {
         return clean(baseName) to null
     }
 
+    private val GENERIC = Regex("""(?:disc|disk|cd|game|image|track)[\s_.\-]*(\d{1,2})?""", RegexOption.IGNORE_CASE)
+    private val COPY = Regex("""\s*(?:\(\d{1,2}\)|-\s*copy(?:\s*\(\d{1,2}\))?)$""", RegexOption.IGNORE_CASE)
+
+    /** "disc.gdi" or "cd2.cue" say nothing about the game; its folder does. */
+    fun isGenericName(baseName: String) = GENERIC.matches(baseName.trim())
+
+    private fun <H> nameOf(f: ScannedFile<H>): Pair<String, Int?> {
+        val generic = GENERIC.matchEntire(f.baseName.trim())
+        val folder = f.dir.lastOrNull()
+        if (generic == null || folder == null) return parseDiscName(f.baseName)
+        val (title, number) = parseDiscName(folder)
+        return title to (generic.groupValues[1].toIntOrNull() ?: number)
+    }
+
     private fun clean(s: String) = s.replace(Regex("\\s+"), " ").trim().trim('-', '_', '.', ' ')
 
     /**
      * Groups disc images into games.
      *
-     * @param cueReferences returns the file names a cue sheet references (or null if unreadable),
-     *   so .bin files that belong to a cue aren't listed as separate discs.
+     * @param trackReferences returns the file names a .cue or .gdi references (or null if unreadable),
+     *   so the tracks that belong to it aren't listed as separate discs.
+     * @param pbpDiscs returns how many discs a .pbp holds.
      */
-    fun <H> scan(files: List<ScannedFile<H>>, cueReferences: (ScannedFile<H>) -> List<String>?): List<Game<H>> {
-        val namesByDir = files.groupBy({ it.dir }, { it.name.lowercase() }).mapValues { it.value.toSet() }
+    fun <H> scan(
+        files: List<ScannedFile<H>>,
+        pbpDiscs: (ScannedFile<H>) -> Int = { 1 },
+        trackReferences: (ScannedFile<H>) -> List<String>?,
+    ): List<Game<H>> {
+        val filesByDir = files.groupBy { it.dir }.mapValues { (_, l) -> l.associateBy { it.name.lowercase() } }
 
-        // Files referenced by a cue in the same folder are tracks, not discs.
+        // Files referenced by a cue or gdi in the same folder are tracks, not discs.
         val referenced = mutableSetOf<Pair<List<String>, String>>()
-        for (cue in files.filter { it.extension == "cue" }) {
-            cueReferences(cue)?.forEach { ref ->
-                referenced += cue.dir to ref.substringAfterLast('/').substringAfterLast('\\').lowercase()
+        for (sheet in files.filter { it.extension == "cue" || it.extension == "gdi" }) {
+            trackReferences(sheet)?.forEach { ref ->
+                referenced += sheet.dir to ref.substringAfterLast('/').substringAfterLast('\\').lowercase()
             }
         }
 
         data class Key(val title: String, val family: DiscFamily)
-        val groups = linkedMapOf<Key, MutableList<Pair<String, Disc<H>>>>()
+        data class Entry(val title: String, val disc: Disc<H>, val copy: Boolean)
+        val groups = linkedMapOf<Key, MutableList<Entry>>()
         for (f in files) {
             val ext = f.extension
             if (ext !in DISC_EXTENSIONS) continue
+            val siblings = filesByDir.getValue(f.dir)
             if (ext != "cue" && (f.dir to f.name.lowercase()) in referenced) continue
             // A .bin/.img with a same-named .cue next to it is covered by the cue.
-            if (ext != "cue" && "${f.baseName}.cue".lowercase() in namesByDir[f.dir].orEmpty()) continue
+            if (ext != "cue" && "${f.baseName}.cue".lowercase() in siblings) continue
             if (ext == "bin" && f.size % RAW_SECTOR_SIZE != 0L) continue // not a disc image
             val family = when (ext) {
                 "chd" -> DiscFamily.CHD
                 "pbp" -> DiscFamily.PBP
+                "gdi" -> DiscFamily.GDI
+                "cdi" -> DiscFamily.CDI
                 else -> DiscFamily.CUE
             }
-            val (title, number) = parseDiscName(f.baseName)
-            groups.getOrPut(Key(title.lowercase(), family)) { mutableListOf() } += title to Disc(f, number)
+            // "Game (1).chd" of the same size as "Game.chd" is a second download of it.
+            val original = COPY.find(f.baseName)
+                ?.let { siblings["${f.baseName.removeRange(it.range)}.$ext".lowercase()] }
+                ?.takeIf { it.size == f.size }
+            val (title, number) = nameOf(original ?: f)
+            val count = if (family == DiscFamily.PBP) pbpDiscs(f) else 1
+            groups.getOrPut(Key(title.lowercase(), family)) { mutableListOf() } +=
+                Entry(title, Disc(f, number, count), original != null)
         }
 
-        return groups.map { (key, entries) ->
-            val discs = entries.map { it.second }
-                .sortedWith(compareBy<Disc<H>>({ it.number ?: 0 }, { it.file.name.lowercase() }))
-            val title = entries.first().first
-            val common = commonPrefix(discs.map { it.file.dir })
-            val dirNames = namesByDir[common].orEmpty()
-            Game(
-                title = title,
-                family = key.family,
-                discs = discs,
-                commonDir = common,
-                hasPbp = key.family != DiscFamily.PBP && "${safeFileName(title)}.pbp".lowercase() in dirNames,
-            )
+        return groups.flatMap { (key, entries) ->
+            // A disc may sit in a folder of its own; what matters is the folder around that.
+            val places = entries.groupBy { e ->
+                val dir = e.disc.file.dir
+                val own = dir.isNotEmpty() && parseDiscName(dir.last()).first.equals(e.title, ignoreCase = true)
+                if (own) dir.dropLast(1) else dir
+            }
+            // The same disc in two places means two copies (or two systems' versions) of the game.
+            val numbers = places.values.flatMap { p -> p.map { it.disc.number }.distinct() }
+            val sets = if (numbers.size == numbers.distinct().size) listOf(entries) else places.values.toList()
+            val games = sets.map { set ->
+                val perDir = set.groupingBy { it.disc.file.dir }.eachCount()
+                val best = compareBy<Entry>(
+                    { it.copy }, { -perDir.getValue(it.disc.file.dir) }, { it.disc.file.extension != "cue" },
+                    { it.disc.file.name.length }, { it.disc.file.name.lowercase() },
+                )
+                val byNumber = set.groupBy { it.disc.number }.values.map { it.sortedWith(best) }
+                val discs = byNumber.map { it.first().disc }.sortedBy { it.number ?: 0 }
+                val title = byNumber.first().first().title
+                val common = commonPrefix(discs.map { it.file.dir })
+                Game(
+                    title = title,
+                    family = key.family,
+                    discs = discs,
+                    commonDir = common,
+                    hasPbp = key.family != DiscFamily.PBP &&
+                        "${safeFileName(title)}.pbp".lowercase() in filesByDir[common].orEmpty(),
+                    duplicates = byNumber.flatMap { l -> l.drop(1).map { it.disc.file } },
+                )
+            }
+            if (games.size == 1) games
+            else games.map { g -> g.copy(otherCopies = games.filter { it !== g }.map { it.commonDir }) }
         }.sortedBy { it.title.lowercase() }
     }
 

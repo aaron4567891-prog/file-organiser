@@ -21,6 +21,9 @@ class DiscLayout private constructor(
             val chd: ChdFile, val startSector: Long, override val sectors: Long, val swap: Boolean,
         ) : Segment()
 
+        /** [sectors] sectors of a disc inside a PBP. */
+        data class PbpRange(val disc: PbpFile.Disc, override val sectors: Long) : Segment()
+
         /** Silence / empty sectors that exist on the disc but not in any file (cue PREGAP). */
         data class Zero(override val sectors: Long) : Segment()
     }
@@ -33,6 +36,18 @@ class DiscLayout private constructor(
         /** Logical sector of INDEX 01. */
         val start: Long,
     )
+
+    /** A track with every sector that belongs to it, pregap included. */
+    data class TrackSpan(val track: TrackInfo, val first: Long, val sectors: Long)
+
+    /** Splits the whole disc between its tracks, without gaps. */
+    fun trackSpans(): List<TrackSpan> = tracks.mapIndexed { i, t ->
+        val first = if (i == 0) 0 else t.pregapStart
+        TrackSpan(t, first, (tracks.getOrNull(i + 1)?.pregapStart ?: totalSectors) - first)
+    }
+
+    /** 1 or 2, from the mode byte in the header of the track's first sector. */
+    fun dataMode(track: TrackInfo): Int = if (readSector(track.start)?.get(15)?.toInt() == 1) 1 else 2
 
     val totalSectors: Long = segments.sumOf { it.sectors }
     val totalBytes: Long get() = totalSectors * RAW_SECTOR_SIZE
@@ -49,6 +64,8 @@ class DiscLayout private constructor(
                 val buf = ByteArray(RAW_SECTOR_SIZE)
                 if (seg is Segment.ChdRange) {
                     seg.chd.openStream(seg.startSector + (lba - base), 1, seg.swap).use { it.readUpTo(buf) }
+                } else if (seg is Segment.PbpRange) {
+                    seg.disc.openStream(lba - base).use { it.readUpTo(buf) }
                 } else if (seg is Segment.FileRange) {
                     seg.file.openStream().use { input ->
                         input.skipFully((seg.startSector + (lba - base)) * RAW_SECTOR_SIZE)
@@ -72,11 +89,15 @@ class DiscLayout private constructor(
 
             for (cueFile in cue.files) {
                 if (cueFile.tracks.isEmpty()) continue
+                val type = cueFile.name.substringAfterLast('.', "").lowercase()
+                if (type in setOf("wav", "mp3", "ogg", "flac", "ape", "aiff")) {
+                    throw ConversionException("${cueFile.name} is a .$type file; only raw .bin tracks can be converted")
+                }
                 val file = resolver.resolve(cueFile.name)
                     ?: throw ConversionException("Missing file referenced by cue: ${cueFile.name}")
                 cueFile.tracks.firstOrNull { it.sectorSize != RAW_SECTOR_SIZE }?.let {
                     throw ConversionException(
-                        "Track ${it.number} is ${it.modeText}; PBP needs raw 2352-byte sectors (MODE2/2352 / AUDIO)"
+                        "Track ${it.number} is ${it.modeText}; only raw 2352-byte sectors can be converted"
                     )
                 }
                 val fileSectors = file.length / RAW_SECTOR_SIZE
@@ -113,9 +134,6 @@ class DiscLayout private constructor(
                 }
             }
             if (tracks.isEmpty()) throw ConversionException("Cue sheet has no tracks")
-            if (tracks.first().type != TrackType.DATA) {
-                throw ConversionException("Track 1 is not a data track; not a PlayStation disc")
-            }
             return DiscLayout(mergeAdjacent(segments), tracks)
         }
 
@@ -127,7 +145,7 @@ class DiscLayout private constructor(
             for ((i, t) in chd.tracks.withIndex()) {
                 val audio = t.type == "AUDIO"
                 if (!audio && t.type !in setOf("MODE2_RAW", "MODE1_RAW")) {
-                    throw ConversionException("Track ${t.number} of ${chd.name} is ${t.type}; PBP needs raw 2352-byte sectors")
+                    throw ConversionException("Track ${t.number} of ${chd.name} is ${t.type}; only raw 2352-byte sectors can be converted")
                 }
                 val pregapStart = position
                 // Track 1's own 2-second lead-in is implied and never part of the image.
@@ -144,17 +162,18 @@ class DiscLayout private constructor(
                     position += t.postgap
                 }
             }
-            if (tracks.first().type != TrackType.DATA) {
-                throw ConversionException("Track 1 is not a data track; not a PlayStation disc")
-            }
             return DiscLayout(mergeAdjacent(segments), tracks)
         }
+
+        /** Builds a layout from one of the discs in a PBP. */
+        fun fromPbp(disc: PbpFile.Disc): DiscLayout =
+            DiscLayout(listOf(Segment.PbpRange(disc, disc.totalSectors)), disc.tracks)
 
         /** A bare .bin/.img/.iso with no cue: one raw MODE2/2352 data track. */
         fun fromRawImage(file: SourceFile): DiscLayout {
             if (file.length == 0L || file.length % RAW_SECTOR_SIZE != 0L) {
                 throw ConversionException(
-                    "${file.name} is not a raw 2352-byte sector image (a 2048-byte .iso can't be turned into a PBP)"
+                    "${file.name} is not a raw 2352-byte sector image (2048-byte .iso files can't be converted)"
                 )
             }
             val sectors = file.length / RAW_SECTOR_SIZE
@@ -223,6 +242,8 @@ class SectorReader internal constructor(private val segments: List<DiscLayout.Se
         remainingInSegment = seg.sectors
         if (seg is DiscLayout.Segment.ChdRange) {
             stream = seg.chd.openStream(seg.startSector, seg.sectors, seg.swap)
+        } else if (seg is DiscLayout.Segment.PbpRange) {
+            stream = seg.disc.openStream(0)
         } else if (seg is DiscLayout.Segment.FileRange) {
             stream = seg.file.openStream().buffered(1 shl 20).also {
                 it.skipFully(seg.startSector * RAW_SECTOR_SIZE)

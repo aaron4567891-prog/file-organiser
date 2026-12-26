@@ -19,6 +19,19 @@ object DiscSerial {
         null
     }
 
+    /** Why this disc can't be a PBP (which only holds PS1 games), or null when it's a PS1 disc. */
+    fun ps1Problem(layout: DiscLayout): String? {
+        val other = "isn't a PlayStation 1 disc, and PBP only works for those"
+        if (layout.tracks.first().type != TrackType.DATA) return other
+        val cnf = try { readSystemCnf(layout) } catch (e: Exception) { null }
+        if (cnf != null && Regex("""BOOT2\s*=""").containsMatchIn(cnf)) return "is a PlayStation 2 disc, and PBP only works for PlayStation 1"
+        if (cnf != null && Regex("""BOOT\s*=""").containsMatchIn(cnf)) return null
+        fun text(lba: Long) = layout.readSector(lba)?.let { String(it, Charsets.ISO_8859_1) }.orEmpty()
+        // The volume descriptor names the system; the licence text sits in sector 4.
+        val ps1 = "PLAYSTATION" in text(16).take(100) || "Sony Computer" in text(4)
+        return if (ps1) null else other
+    }
+
     /** Looks for a serial in a file name like "Game (SLUS-00594).cue". */
     fun fromFileName(name: String): String? =
         NAME_REGEX.find(name)?.let { m -> m.groupValues[1].uppercase() + m.groupValues[2] + m.groupValues[3] }

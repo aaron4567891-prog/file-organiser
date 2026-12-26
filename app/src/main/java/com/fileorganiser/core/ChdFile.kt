@@ -359,6 +359,9 @@ class ChdFile private constructor(
                     )
                     frame += (frames + 3) / 4 * 4 // each track is padded to 4 frames
                 }
+                if (tag == "CHGD" || tag == "CHGT") {
+                    throw ConversionException("This is a Dreamcast disc, which only works with M3U playlists")
+                }
                 pos = head.getLong(8)
             }
             if (tracks.isEmpty()) throw ConversionException("CHD has no CD tracks")

@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.fileorganiser.MainActivity
 import com.fileorganiser.R
+import com.fileorganiser.core.Target
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -93,7 +94,7 @@ class ConversionService : Service() {
                     if (state.queued > 0) append(" · ${state.queued} more queued")
                 }
             )
-            .setProgress(1000, (state.progress * 1000).toInt(), state.current?.kind != TaskKind.PBP)
+            .setProgress(1000, (state.progress * 1000).toInt(), state.current?.kind == Target.M3U)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentIntent())

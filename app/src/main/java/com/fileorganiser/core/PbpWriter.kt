@@ -50,7 +50,7 @@ class PbpWriter(
         fun onProgress(discIndex: Int, bytesDone: Long, bytesTotal: Long)
     }
 
-    /** Returns the SHA-256 of each disc's data as read from the source, for [PbpVerifier]. */
+    /** Returns the SHA-256 of each disc's sectors as read from the source, for [DiscVerifier]. */
     suspend fun write(out: SeekableByteChannel, title: String, discs: List<Disc>, progress: Progress): List<ByteArray> {
         val digests = discs.map { MessageDigest.getInstance("SHA-256") }
         require(discs.isNotEmpty()) { "No discs" }
@@ -150,7 +150,7 @@ class PbpWriter(
                         val buf = buffers[n]
                         val sectors = reader.read(buf)
                         if (sectors < BLOCK_SECTORS) buf.fill(0, sectors * RAW_SECTOR_SIZE, BLOCK_SIZE)
-                        digest.update(buf)
+                        digest.update(buf, 0, sectors * RAW_SECTOR_SIZE)
                         sectorsDone += sectors
                         n++
                     }
@@ -265,7 +265,7 @@ class PbpWriter(
 }
 
 /** Positional writes on top of a SeekableByteChannel. */
-private class ChannelWriter(private val channel: SeekableByteChannel) {
+internal class ChannelWriter(private val channel: SeekableByteChannel) {
     private val zeros = ByteArray(64 * 1024)
 
     fun writeAt(position: Long, data: ByteArray, length: Int = data.size) {

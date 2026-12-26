@@ -10,6 +10,9 @@ import com.fileorganiser.core.CueParser
 import com.fileorganiser.core.FileResolver
 import com.fileorganiser.core.Game
 import com.fileorganiser.core.GameScanner
+import com.fileorganiser.core.GdiParser
+import com.fileorganiser.core.PbpFile
+import com.fileorganiser.core.Playlists
 import com.fileorganiser.core.ScannedFile
 import com.fileorganiser.core.SourceFile
 import java.io.FileOutputStream
@@ -27,7 +30,31 @@ class Library(
     val games: List<Game<SafDoc>>,
     private val filesByDir: Map<List<String>, List<SafFile>>,
     private val dirDocs: Map<List<String>, Uri>,
+    /** Playlists whose every entry points at a file that is gone. */
+    val brokenPlaylists: List<SafFile>,
 ) {
+    /**
+     * Playlists that only list files in [gone], including one made for [game] after this scan.
+     * Reads each playlist again, since it may have changed.
+     */
+    fun playlistsFor(context: Context, game: Game<SafDoc>, gone: Set<String>): List<Pair<String, Uri>> {
+        val known = filesByDir.values.flatten().filter { it.extension == "m3u" }
+            .map { Triple(it.dir, it.name, it.handle.uri) }
+        val own = dirUri(game.commonDir)?.let { SafStorage.findChild(context, it, game.playlistName) }
+            ?.let { Triple(game.commonDir, game.playlistName, it) }
+        return (known + listOfNotNull(own))
+            .distinctBy { DocumentsContract.getDocumentId(it.third) }
+            .filter { (dir, _, uri) ->
+                val text = SafStorage.readText(context.contentResolver, uri) ?: return@filter false
+                val entries = Playlists.entries(text)
+                entries.isNotEmpty() && entries.all { e ->
+                    val (d, name) = Playlists.resolve(dir, e, SafStorage.MAX_DEPTH) ?: return@filter false
+                    findFile(d, name)?.handle?.documentId in gone
+                }
+            }
+            .map { it.second to it.third }
+    }
+
     fun dirUri(path: List<String>): Uri? = dirDocs[path]
 
     fun findFile(dir: List<String>, name: String): SafFile? =
@@ -48,7 +75,10 @@ class Library(
             .filter { f -> f.extension == "cue" && discs.none { it.handle == f.handle } }
             .flatMap { f -> runCatching { tracks(f) }.getOrDefault(emptyList()) }
             .map { it.handle }.toSet()
-        return (discs + own).distinctBy { it.handle }.filter { it.handle !in shared }
+        // CloneCD keeps its track list and subchannels next to the .img.
+        val cloneCd = discs.filter { it.extension == "img" }
+            .flatMap { listOfNotNull(findFile(it.dir, "${it.baseName}.ccd"), findFile(it.dir, "${it.baseName}.sub")) }
+        return (discs + own + cloneCd).distinctBy { it.handle }.filter { it.handle !in shared }
     }
 
     /** Resolves names inside a cue sheet ("track.bin", "sub/track.bin", "../x.bin"). */
@@ -79,7 +109,7 @@ class SafSourceFile(private val resolver: ContentResolver, private val file: Saf
 
 object SafStorage {
 
-    private const val MAX_DEPTH = 6
+    const val MAX_DEPTH = 6
     private const val MAX_CUE_BYTES = 256 * 1024
 
     fun scan(context: Context, treeUri: Uri): Library {
@@ -98,7 +128,7 @@ object SafStorage {
                 Document.COLUMN_SIZE,
             )
             val subdirs = mutableListOf<Pair<String, String>>()
-            resolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            (resolver.query(childrenUri, projection, null, null, null) ?: error("Can't list ${path.joinToString("/")}")).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
@@ -122,13 +152,23 @@ object SafStorage {
         }
         walk(rootId, emptyList(), 0)
 
-        val games = GameScanner.scan(files) { cue -> readCue(resolver, cue)?.referencedFiles }
-        return Library(treeUri, games, files.groupBy { it.dir }, dirDocs)
+        val games = GameScanner.scan(files, pbpDiscs = { PbpFile.countDiscs(SafSourceFile(resolver, it)) }) { sheet ->
+            if (sheet.extension == "gdi") readCueText(resolver, sheet)?.let(GdiParser::trackFiles)
+            else readCue(resolver, sheet)?.referencedFiles
+        }
+        val present = files.map { it.dir to it.name.lowercase() }.toSet()
+        val broken = files.filter { it.extension == "m3u" && it.size <= MAX_CUE_BYTES }.filter { m3u ->
+            val text = readText(resolver, m3u.handle.uri) ?: return@filter false
+            Playlists.isBroken(m3u.dir, text, MAX_DEPTH) { dir, name -> (dir to name.lowercase()) in present }
+        }
+        return Library(treeUri, games, files.groupBy { it.dir }, dirDocs, broken)
     }
 
-    fun readCueText(resolver: ContentResolver, cue: SafFile): String? = try {
-        if (cue.size > MAX_CUE_BYTES) null
-        else resolver.openInputStream(cue.handle.uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+    fun readCueText(resolver: ContentResolver, cue: SafFile): String? =
+        if (cue.size > MAX_CUE_BYTES) null else readText(resolver, cue.handle.uri)
+
+    fun readText(resolver: ContentResolver, uri: Uri): String? = try {
+        resolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
     } catch (e: Exception) {
         null
     }
@@ -168,10 +208,16 @@ object SafStorage {
         false
     }
 
-    fun openReadChannel(context: Context, uri: Uri): SeekableByteChannel {
-        val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: error("Can't open the new file")
-        return ParcelFileDescriptor.AutoCloseInputStream(pfd).channel
+    /** Size of a document, or -1 when it can't be opened. */
+    fun sizeOf(context: Context, uri: Uri): Long = try {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1
+    } catch (_: Exception) {
+        -1
     }
+
+    /** A file this app has just written. */
+    fun source(context: Context, uri: Uri, name: String): SourceFile =
+        SafSourceFile(context.contentResolver, ScannedFile(emptyList(), name, sizeOf(context, uri), SafDoc(uri, "")))
 
     fun rename(context: Context, uri: Uri, newName: String): Uri =
         DocumentsContract.renameDocument(context.contentResolver, uri, newName)

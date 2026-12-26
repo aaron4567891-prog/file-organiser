@@ -8,12 +8,13 @@ import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fileorganiser.core.Game
+import com.fileorganiser.core.Target
 import com.fileorganiser.storage.Library
 import com.fileorganiser.storage.SafDoc
+import com.fileorganiser.storage.SafFile
 import com.fileorganiser.storage.SafStorage
 import com.fileorganiser.work.ConversionManager
 import com.fileorganiser.work.ConversionOptions
-import com.fileorganiser.work.TaskKind
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,7 +116,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { lib ->
                         val ids = lib.games.map { it.id }.toSet()
                         val selected = if (keepSelection && s.library != null) s.selected.intersect(ids)
-                        else lib.games.filter { it.isMultiDisc && !it.hasPbp }
+                        else lib.games.filter { it.discs.size > 1 && !it.hasPbp }
                             .map { it.id }.toSet()
                         s.copy(scanning = false, library = lib, selected = selected)
                     },
@@ -144,26 +145,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun start(kind: TaskKind) {
+    fun start(kind: Target) {
         val s = _ui.value
         val library = s.library ?: return
         val chosen = s.selectedGames
-        val eligible = when (kind) {
-            TaskKind.M3U -> chosen
-            TaskKind.PBP -> chosen.filter { it.pbpBlocker == null }
-        }
+        val eligible = chosen.filter { it.blockerFor(kind) == null }
         val skipped = chosen.size - eligible.size
         if (eligible.isEmpty()) {
-            showMessage(if (kind == TaskKind.PBP) "None of the selected games can be converted to PBP" else "Nothing selected")
+            showMessage("Nothing selected can become ${kind.label}")
             return
         }
         val options = ConversionOptions(s.settings.compressionLevel, s.settings.overwrite, s.settings.outputTree, s.settings.deleteOriginals)
         ConversionManager.enqueue(getApplication(), kind, eligible, library, options)
-        val what = if (kind == TaskKind.PBP) "conversion" else "playlist"
+        val what = if (kind == Target.M3U) "playlist" else "conversion"
         showMessage(
             "Queued ${eligible.size} $what${if (eligible.size > 1) "s" else ""}" +
                 if (skipped > 0) " ($skipped skipped: can't be converted)" else ""
         )
+    }
+
+    /** Deletes the playlists the user was shown, after scanning again to make sure they're still broken. */
+    fun removeBrokenPlaylists(shown: List<SafFile>) {
+        val folder = _ui.value.folder ?: return
+        if (_ui.value.scanning || conversion.value.running) {
+            showMessage("Wait until the current work is finished")
+            return
+        }
+        _ui.update { it.copy(scanning = true) }
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                runCatching {
+                    val approved = shown.map { it.handle.documentId }.toSet()
+                    SafStorage.scan(getApplication(), folder).brokenPlaylists
+                        .filter { it.handle.documentId in approved }
+                        .count { SafStorage.delete(getApplication(), it.handle.uri) }
+                }
+            }
+            _ui.update { it.copy(scanning = false) }
+            removed.fold(
+                onSuccess = { showMessage("Removed $it of ${shown.size} playlist${if (shown.size == 1) "" else "s"}") },
+                onFailure = { showMessage("Nothing removed: ${it.message}") },
+            )
+            rescan()
+        }
     }
 
     fun cancel() = ConversionManager.cancelAll()

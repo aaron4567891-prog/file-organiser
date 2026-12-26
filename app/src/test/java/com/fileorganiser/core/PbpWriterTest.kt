@@ -204,7 +204,7 @@ class PbpWriterTest {
         val game = games.single()
         assertEquals("Game (USA)", game.title)
         assertEquals(listOf(1, 2), game.discs.map { it.number })
-        assertNull(game.pbpBlocker)
+        assertNull(game.blockerFor(Target.PBP))
         assertEquals(listOf("Game (USA) (Disc 1).cue", "Game (USA) (Disc 2).cue"), game.playlistLines())
 
         val discs = game.discs.map { d ->
@@ -222,7 +222,9 @@ class PbpWriterTest {
 
         // The check that guards deleting originals: passes as written, fails on any damage.
         fun verifies() = runCatching {
-            java.nio.file.Files.newByteChannel(out.toPath()).use { c -> runBlocking { PbpVerifier.verify(c, digests) } }
+            val written = PbpFile.open(FileSource(out)).discs
+            assertEquals(2, written.size)
+            runBlocking { written.forEachIndexed { i, d -> DiscVerifier.verify(DiscLayout.fromPbp(d), discs[i].layout, digests[i]) } }
         }.isSuccess
         assertTrue(verifies())
         RandomAccessFile(out, "rw").use { f ->

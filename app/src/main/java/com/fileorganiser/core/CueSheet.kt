@@ -129,3 +129,35 @@ object CueParser {
         else -> TrackType.DATA to (mode.substringAfter('/', "").toIntOrNull() ?: 2352)
     }
 }
+
+/** The track list of a CloneCD .ccd, which describes the .img next to it. */
+object CcdParser {
+    fun parse(text: String, imageName: String): CueSheet {
+        val sections = mutableListOf<Pair<String, MutableMap<String, String>>>()
+        for (line in text.removePrefix("\uFEFF").lineSequence().map { it.trim().uppercase() }) {
+            if (line.startsWith("[")) sections += line.trim('[', ']') to mutableMapOf()
+            else if ('=' in line) sections.lastOrNull()?.second?.put(line.substringBefore('=').trim(), line.substringAfter('=').trim())
+        }
+        val tracks = sections.filter { it.first.startsWith("TRACK ") }.map { (name, keys) ->
+            val number = name.removePrefix("TRACK ").trim().toIntOrNull()
+            val index1 = keys["INDEX 1"]?.toLongOrNull()
+            if (number == null || index1 == null) throw ConversionException("Can't read the .ccd of $imageName")
+            val mode = keys["MODE"]?.toIntOrNull() ?: 2
+            CueTrack(
+                number, if (mode == 0) TrackType.AUDIO else TrackType.DATA, RAW_SECTOR_SIZE,
+                if (mode == 0) "AUDIO" else "MODE$mode/2352", keys["INDEX 0"]?.toLongOrNull(), index1, 0,
+            )
+        }
+        if (tracks.isEmpty()) throw ConversionException("The .ccd of $imageName has no track list")
+        return CueSheet(listOf(CueFile(imageName, tracks.sortedBy { it.number })))
+    }
+}
+
+/** The track list of a Dreamcast .gdi: a count, then "number lba type sectorsize file offset" lines. */
+object GdiParser {
+    private val LINE = Regex("""^\s*\d+\s+\d+\s+\d+\s+\d+\s+(?:"([^"]+)"|(.+?))\s+-?\d+\s*$""")
+
+    fun trackFiles(text: String): List<String> = text.removePrefix("\uFEFF").lines().mapNotNull { line ->
+        LINE.find(line)?.let { m -> m.groupValues[1].ifEmpty { m.groupValues[2] } }
+    }
+}

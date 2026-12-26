@@ -1,19 +1,26 @@
 package com.fileorganiser.work
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import androidx.core.content.ContextCompat
-import android.content.Intent
+import com.fileorganiser.core.BinWriter
+import com.fileorganiser.core.CcdParser
 import com.fileorganiser.core.ChdFile
+import com.fileorganiser.core.ChdWriter
 import com.fileorganiser.core.CueParser
 import com.fileorganiser.core.DiscLayout
 import com.fileorganiser.core.DiscSerial
+import com.fileorganiser.core.DiscVerifier
 import com.fileorganiser.core.Game
-import com.fileorganiser.core.PbpVerifier
+import com.fileorganiser.core.PbpFile
 import com.fileorganiser.core.PbpWriter
+import com.fileorganiser.core.Target
 import com.fileorganiser.storage.Library
 import com.fileorganiser.storage.SafDoc
+import com.fileorganiser.storage.SafFile
 import com.fileorganiser.storage.SafSourceFile
 import com.fileorganiser.storage.SafStorage
 import kotlinx.coroutines.CancellationException
@@ -29,20 +36,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class TaskKind { PBP, M3U }
-
 data class ConversionOptions(
     val compressionLevel: Int,
     val overwrite: Boolean,
-    /** Folder for .pbp files; null = next to the game's discs. */
-    val pbpOutputTree: Uri?,
-    /** Delete the source discs once the PBP has been read back and matches them. */
+    /** Folder for converted files; null = next to the game's discs. */
+    val outputTree: Uri?,
+    /** Delete the source discs once the new files have been read back and match them. */
     val deleteOriginals: Boolean = false,
 )
 
 data class Task(
     val id: Long,
-    val kind: TaskKind,
+    val kind: Target,
     val game: Game<SafDoc>,
     val library: Library,
     val options: ConversionOptions,
@@ -51,7 +56,7 @@ data class Task(
 data class TaskResult(
     val id: Long,
     val title: String,
-    val kind: TaskKind,
+    val kind: Target,
     val success: Boolean,
     val message: String,
 )
@@ -78,11 +83,14 @@ object ConversionManager {
     private var worker: Job? = null
     private var nextId = 1L
 
+    /** Files made since the app started; a second game of the same name never replaces them. */
+    private val made = mutableSetOf<String>()
+
     private val _state = MutableStateFlow(ConversionState())
     val state: StateFlow<ConversionState> = _state.asStateFlow()
 
     @Synchronized
-    fun enqueue(context: Context, kind: TaskKind, games: List<Game<SafDoc>>, library: Library, options: ConversionOptions) {
+    fun enqueue(context: Context, kind: Target, games: List<Game<SafDoc>>, library: Library, options: ConversionOptions) {
         if (games.isEmpty()) return
         val app = context.applicationContext
         games.forEach { queue.addLast(Task(nextId++, kind, it, library, options)) }
@@ -122,8 +130,8 @@ object ConversionManager {
             val task = poll() ?: break
             val result = try {
                 when (task.kind) {
-                    TaskKind.M3U -> writePlaylist(context, task)
-                    TaskKind.PBP -> convert(context, task)
+                    Target.M3U -> writePlaylist(context, task)
+                    else -> convert(context, task)
                 }
             } catch (e: CancellationException) {
                 finish(TaskResult(task.id, task.game.title, task.kind, false, "Cancelled"))
@@ -155,92 +163,185 @@ object ConversionManager {
         return TaskResult(task.id, game.title, task.kind, true, "Created $name (${lines.size} discs)")
     }
 
-    // ---- PBP -------------------------------------------------------------------------
+    // ---- conversion ------------------------------------------------------------------
+
+    private class Source(val layout: DiscLayout, val fileName: String)
+
+    private fun openDiscs(context: Context, library: Library, file: SafFile): List<Source> {
+        val source = SafSourceFile(context.contentResolver, file)
+        val layouts = when (file.extension) {
+            "cue" -> {
+                val text = SafStorage.readCueText(context.contentResolver, file) ?: error("Can't read ${file.name}")
+                listOf(DiscLayout.fromCue(CueParser.parse(text), library.resolverFor(context, file.dir)))
+            }
+            "chd" -> listOf(DiscLayout.fromChd(ChdFile.open(source)))
+            "pbp" -> PbpFile.open(source).discs.map { DiscLayout.fromPbp(it) }
+            else -> {
+                val ccd = if (file.extension == "img") library.findFile(file.dir, "${file.baseName}.ccd") else null
+                if (ccd == null) listOf(DiscLayout.fromRawImage(source)) else {
+                    val text = SafStorage.readCueText(context.contentResolver, ccd) ?: error("Can't read ${ccd.name}")
+                    listOf(DiscLayout.fromCue(CcdParser.parse(text, file.name), library.resolverFor(context, file.dir)))
+                }
+            }
+        }
+        return layouts.map { Source(it, file.name) }
+    }
+
+    /** One file being made: written as "name.part", then renamed. */
+    private class Output(val name: String, val existing: Uri?) {
+        var uri: Uri? = null
+    }
 
     private suspend fun convert(context: Context, task: Task): TaskResult {
         val game = task.game
-        game.pbpBlocker?.let { error(it) }
-        val library = task.library
-        val outDir = task.options.pbpOutputTree?.let { SafStorage.treeRoot(it) }
-            ?: library.dirUri(game.commonDir)
+        game.blockerFor(task.kind)?.let { error(it) }
+        val outDir = task.options.outputTree?.let { SafStorage.treeRoot(it) }
+            ?: task.library.dirUri(game.commonDir)
             ?: error("Output folder not found")
-        val name = game.pbpName
 
-        val existing = SafStorage.findChild(context, outDir, name)
-        if (existing != null && !task.options.overwrite) {
-            return TaskResult(task.id, game.title, task.kind, true, "$name already exists (skipped)")
+        val names = when (task.kind) {
+            Target.PBP -> listOf(game.pbpName)
+            Target.CHD -> game.discNames().map { "$it.chd" }
+            else -> game.discNames().flatMap { listOf("$it.bin", "$it.cue") }
+        }
+        if (names.distinctBy { it.lowercase() }.size != names.size) error("Two discs would get the same file name")
+        val outputs = names.map { Output(it, SafStorage.findChild(context, outDir, it)) }
+
+        val sources = task.library.sourceFiles(context, game)
+        val sourceIds = sources.map { it.handle.documentId }.toSet()
+        for (o in outputs) {
+            val id = o.existing?.let { DocumentsContract.getDocumentId(it) } ?: continue
+            if (!task.options.overwrite) {
+                return TaskResult(task.id, game.title, task.kind, true, "${o.name} already exists (skipped)")
+            }
+            if (id in sourceIds) error("${o.name} is one of the files being converted, so it can't be replaced")
+            if (id in made) error("${o.name} was just made from another copy of this game")
         }
 
         setStatus("Reading discs…")
-        val discs = game.discs.mapIndexed { i, d ->
-            val layout = if (d.file.extension == "cue") {
-                val text = SafStorage.readCueText(context.contentResolver, d.file)
-                    ?: error("Can't read ${d.file.name}")
-                DiscLayout.fromCue(CueParser.parse(text), library.resolverFor(context, d.file.dir))
-            } else if (d.file.extension == "chd") {
-                DiscLayout.fromChd(ChdFile.open(SafSourceFile(context.contentResolver, d.file)))
-            } else {
-                DiscLayout.fromRawImage(SafSourceFile(context.contentResolver, d.file))
-            }
-            val serial = DiscSerial.detect(layout)
-                ?: DiscSerial.fromFileName(d.file.name)
-                ?: "PBPC%05d".format((game.title.hashCode() and 0x7fffffff) % 10000 * 10 + i)
-            PbpWriter.Disc(layout, serial)
+        val discs = game.discs.flatMap { openDiscs(context, task.library, it.file) }
+        if (discs.size != game.discCount) error("The files changed; rescan and try again")
+        if (task.kind == Target.PBP) {
+            discs.forEach { d -> DiscSerial.ps1Problem(d.layout)?.let { error("${d.fileName} $it") } }
         }
+        _state.update { it.copy(discCount = discs.size) }
 
-        val partName = "$name.part"
-        SafStorage.findChild(context, outDir, partName)?.let { SafStorage.delete(context, it) }
-        val partUri = SafStorage.createFile(context, outDir, partName)
         var completed = false
         try {
-            val start = SystemClock.elapsedRealtime()
-            _state.update { it.copy(discCount = discs.size) }
-            val digests = SafStorage.openWriteChannel(context, partUri).use { channel ->
-                PbpWriter(task.options.compressionLevel).write(channel, game.title, discs) { discIndex, done, total ->
-                    val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
-                    _state.update {
-                        it.copy(
-                            discIndex = discIndex,
-                            progress = if (total > 0) done.toFloat() / total else 0f,
-                            bytesPerSecond = done * 1000 / elapsed,
-                            status = "Converting disc ${discIndex + 1} of ${discs.size}",
-                        )
-                    }
-                }
+            for (o in outputs) {
+                SafStorage.findChild(context, outDir, "${o.name}.part")?.let { SafStorage.delete(context, it) }
+                o.uri = SafStorage.createFile(context, outDir, "${o.name}.part")
             }
-            if (task.options.deleteOriginals) {
-                SafStorage.openReadChannel(context, partUri).use { channel ->
-                    PbpVerifier.verify(channel, digests) { p ->
-                        _state.update { it.copy(status = "Checking the PBP", progress = p, bytesPerSecond = 0) }
-                    }
-                }
-            }
+            val digests = writeAll(context, task, discs, outputs)
+            if (task.options.deleteOriginals) verifyAll(context, task.kind, discs, outputs, digests)
+
             setStatus("Finishing…")
-            if (existing != null) SafStorage.delete(context, existing)
-            val finalUri = SafStorage.rename(context, partUri, name)
+            for (o in outputs) {
+                o.existing?.let { SafStorage.delete(context, it) }
+                o.uri = SafStorage.rename(context, o.uri!!, o.name)
+            }
             completed = true
-            val size = context.contentResolver.openFileDescriptor(finalUri, "r")?.use { it.statSize } ?: -1
-            val deleted = if (task.options.deleteOriginals) deleteOriginals(context, task) else ""
-            val serials = discs.joinToString(", ") { it.serial }
-            return TaskResult(
-                task.id, game.title, task.kind, true,
-                "Created $name · ${discs.size} disc${if (discs.size > 1) "s" else ""} · ${formatBytes(size)} · $serials$deleted",
-            )
         } finally {
-            if (!completed) withContext(NonCancellable) { SafStorage.delete(context, partUri) }
+            if (!completed) withContext(NonCancellable) {
+                outputs.forEach { o -> o.uri?.let { SafStorage.delete(context, it) } }
+            }
+        }
+        val finalIds = outputs.map { DocumentsContract.getDocumentId(it.uri!!) }
+        made += finalIds
+        val size = outputs.sumOf { SafStorage.sizeOf(context, it.uri!!).coerceAtLeast(0) }
+        val deleted = when {
+            !task.options.deleteOriginals -> ""
+            // Look the new files up again by name before anything is removed.
+            outputs.any { o ->
+                val found = SafStorage.findChild(context, outDir, o.name)
+                found == null || SafStorage.sizeOf(context, found) <= 0
+            } -> "\nOriginals kept: the new files couldn't be found again"
+            sources.any { it.handle.documentId in finalIds } -> "\nOriginals kept: a new file replaced one of them"
+            else -> deleteOriginals(context, task, sources)
+        }
+        val what = if (task.kind == Target.PBP) names.single()
+        else "${discs.size} ${task.kind.label} disc${if (discs.size > 1) "s" else ""}"
+        val from = if (task.kind == Target.PBP) " · ${discs.size} disc${if (discs.size > 1) "s" else ""}" else ""
+        return TaskResult(task.id, game.title, task.kind, true, "Created $what$from · ${formatBytes(size)}$deleted")
+    }
+
+    /** Writes every output's .part file; returns a hash of each source disc. */
+    private suspend fun writeAll(context: Context, task: Task, discs: List<Source>, outputs: List<Output>): List<ByteArray> {
+        val level = task.options.compressionLevel
+        val total = discs.sumOf { it.layout.totalBytes }
+        val start = SystemClock.elapsedRealtime()
+        fun report(disc: Int, done: Long) {
+            val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
+            _state.update {
+                it.copy(
+                    discIndex = disc,
+                    progress = if (total > 0) done.toFloat() / total else 0f,
+                    bytesPerSecond = done * 1000 / elapsed,
+                    status = "Converting disc ${disc + 1} of ${discs.size}",
+                )
+            }
+        }
+        if (task.kind == Target.PBP) {
+            val withSerials = discs.mapIndexed { i, d ->
+                val serial = DiscSerial.detect(d.layout)
+                    ?: DiscSerial.fromFileName(d.fileName)
+                    ?: "PBPC%05d".format(((task.game.title.hashCode() and 0x7fffffff) % 10000 * 10L + i) % 100000)
+                PbpWriter.Disc(d.layout, serial)
+            }
+            return SafStorage.openWriteChannel(context, outputs.single().uri!!).use { channel ->
+                PbpWriter(level).write(channel, task.game.title, withSerials) { disc, done, _ -> report(disc, done) }
+            }
+        }
+        var before = 0L
+        return discs.mapIndexed { i, d ->
+            val base = before
+            before += d.layout.totalBytes
+            if (task.kind == Target.CHD) {
+                SafStorage.openWriteChannel(context, outputs[i].uri!!).use { channel ->
+                    ChdWriter(level).write(channel, d.layout) { report(i, base + it) }
+                }
+            } else {
+                val bin = outputs[i * 2]
+                SafStorage.writeText(context, outputs[i * 2 + 1].uri!!, BinWriter.cueSheet(d.layout, bin.name))
+                SafStorage.openWriteChannel(context, bin.uri!!).use { channel ->
+                    BinWriter.write(channel, d.layout) { report(i, base + it) }
+                }
+            }
         }
     }
 
-    /** Only called once the PBP is verified and has its final name. */
-    private fun deleteOriginals(context: Context, task: Task): String {
-        if (task.game.hasDuplicateDiscs) return "\nOriginals kept: the same disc is listed twice"
-        val files = try {
-            task.library.sourceFiles(context, task.game)
-        } catch (e: Exception) {
-            return "\nOriginals kept: ${e.message}"
+    /** Reads every .part file back and compares it with its source; throws on any difference. */
+    private suspend fun verifyAll(
+        context: Context, kind: Target, discs: List<Source>, outputs: List<Output>, digests: List<ByteArray>,
+    ) {
+        fun source(o: Output) = SafStorage.source(context, o.uri!!, o.name)
+        val written = when (kind) {
+            Target.PBP -> PbpFile.open(source(outputs.single())).discs.map { DiscLayout.fromPbp(it) }
+            Target.CHD -> outputs.map { DiscLayout.fromChd(ChdFile.open(source(it))) }
+            else -> outputs.chunked(2).map { (bin, cue) ->
+                val text = SafStorage.readText(context.contentResolver, cue.uri!!) ?: error("Can't read ${cue.name}")
+                DiscLayout.fromCue(CueParser.parse(text)) { name -> source(bin).takeIf { name == bin.name } }
+            }
         }
+        if (written.size != discs.size) error("Verification failed: wrong number of discs; the originals were kept")
+        written.forEachIndexed { i, layout ->
+            DiscVerifier.verify(layout, discs[i].layout, digests[i]) { p ->
+                _state.update { it.copy(status = "Checking the new files", progress = (i + p) / discs.size, bytesPerSecond = 0) }
+            }
+        }
+    }
+
+    /** Only called once the new files are verified and have their final names. */
+    private fun deleteOriginals(context: Context, task: Task, files: List<SafFile>): String {
         val (gone, kept) = files.partition { SafStorage.delete(context, it.handle.uri) }
+        val playlists = try {
+            task.library.playlistsFor(context, task.game, gone.map { it.handle.documentId }.toSet())
+                .filter { SafStorage.delete(context, it.second) }.map { it.first }
+        } catch (_: Exception) {
+            emptyList() // the scan will offer to remove whatever is left
+        }
         return "\nVerified, then deleted ${gone.size} original file${if (gone.size == 1) "" else "s"} (${formatBytes(gone.sumOf { it.size })})" +
+            (if (playlists.isEmpty()) "" else " and the playlist ${playlists.joinToString()}") +
             if (kept.isEmpty()) "" else ". Couldn't delete: ${kept.joinToString { it.name }}"
     }
 
