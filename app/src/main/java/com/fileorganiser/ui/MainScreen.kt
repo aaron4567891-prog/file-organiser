@@ -61,12 +61,13 @@ import com.fileorganiser.core.Game
 import com.fileorganiser.core.Target
 import com.fileorganiser.storage.SafDoc
 import com.fileorganiser.storage.SafFile
+import com.fileorganiser.storage.StorageFiles
 import com.fileorganiser.work.ConversionState
 
 /** The sections in the app's menu. */
 internal enum class Section(val label: String, @DrawableRes val icon: Int) {
     GAMES("Games", R.drawable.ic_disc),
-    EXTRACT("Extract", R.drawable.ic_archive),
+    EXTRACT("Archives", R.drawable.ic_archive),
     TIDY("Tidy up", R.drawable.ic_tidy),
     ACTIVITY("Activity", R.drawable.ic_activity),
     SETTINGS("Settings", R.drawable.ic_settings),
@@ -86,6 +87,7 @@ internal class AppActions(
     val convert: () -> Unit = {},
     val selectArchives: (Set<String>, Boolean) -> Unit = { _, _ -> },
     val extract: () -> Unit = {},
+    val pickToZip: () -> Unit = {},
     val removePlaylists: () -> Unit = {},
     val cancel: () -> Unit = {},
     val clearResults: () -> Unit = {},
@@ -100,6 +102,7 @@ fun MainScreen(vm: MainViewModel) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf<Target?>(null) }
     var extracting by rememberSaveable { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf<PickFor?>(null) }
     var confirmPlaylists by remember { mutableStateOf<List<SafFile>>(emptyList()) }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -117,6 +120,12 @@ fun MainScreen(vm: MainViewModel) {
     }
     fun start(kind: Target) = launch { vm.start(kind) }
 
+    LaunchedEffect(ui.reveal) {
+        ui.reveal?.let {
+            section = if (it == Reveal.ARCHIVES) Section.EXTRACT else Section.GAMES
+            vm.revealed()
+        }
+    }
     LaunchedEffect(ui.message) {
         ui.message?.let {
             snackbar.showSnackbar(it)
@@ -127,8 +136,8 @@ fun MainScreen(vm: MainViewModel) {
     AppFrame(
         section, { section = it }, ui, conversion, snackbar,
         AppActions(
-            pickFolder = { pickFolder.launch(null) },
-            pickOutput = { pickOutput.launch(null) },
+            pickFolder = { picking = PickFor.GAMES },
+            pickOutput = { picking = PickFor.OUTPUT },
             clearOutput = { vm.onOutputPicked(null) },
             rescan = { vm.rescan() },
             toggle = vm::toggle,
@@ -139,11 +148,34 @@ fun MainScreen(vm: MainViewModel) {
             convert = { choosing = true },
             selectArchives = vm::selectArchives,
             extract = { extracting = true },
+            pickToZip = { picking = PickFor.ZIP },
             removePlaylists = { confirmPlaylists = ui.library?.brokenPlaylists.orEmpty() },
             cancel = vm::cancel,
             clearResults = vm::clearResults,
         ),
     )
+
+    picking?.let { purpose ->
+        val current = if (purpose == PickFor.OUTPUT) ui.settings.outputTree ?: ui.folder else ui.folder
+        FilePicker(
+            purpose, remember(purpose) { current?.let(StorageFiles::treeFile) },
+            onPick = { dir, files ->
+                picking = null
+                when (purpose) {
+                    PickFor.GAMES -> vm.onPicked(dir, files)
+                    PickFor.OUTPUT -> vm.onOutputPicked(StorageFiles.treeUri(dir))
+                    PickFor.ZIP -> vm.prepareZip(dir, files)
+                }
+            },
+            onUseAndroidPicker = if (purpose == PickFor.ZIP) null else ({
+                picking = null
+                // A few devices have no picker of their own.
+                runCatching { (if (purpose == PickFor.GAMES) pickFolder else pickOutput).launch(null) }
+                    .onFailure { vm.showMessage("This device has no picker of its own") }
+            }),
+            onClose = { picking = null },
+        )
+    }
 
     if (choosing) FormatDialog(
         ui.selectedGames, ui.settings.deleteOriginals,
@@ -163,6 +195,13 @@ fun MainScreen(vm: MainViewModel) {
                     "deleted too. This can't be undone."
             )
         }
+    }
+    ui.zipChoice?.let { choice ->
+        ZipDialog(
+            choice, ui.settings.deleteZipped,
+            onDeleteChange = { v -> vm.updateSettings { it.copy(deleteZipped = v) } },
+            onConfirm = { jobs -> launch { vm.zip(jobs) } }, onDismiss = vm::cancelZip,
+        )
     }
     if (extracting) ExtractDialog(
         ui.chosenArchives, ui.settings.deleteArchives,

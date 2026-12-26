@@ -5,7 +5,8 @@
 An Android app that finds disc-based games on your phone and:
 
 - **converts them** between `.pbp` (one PS1 file holding up to 5 discs), `.chd` and `.bin`/`.cue`,
-- **extracts archives**: `.zip`, `.rar`, `.7z` and more,
+- **extracts archives**, many at once: `.zip`, `.rar`, `.7z` and more,
+- **makes zips**, one for each game or one for everything,
 - **writes `.m3u` playlists** so emulators can swap discs, and
 - **tidies up**: shows duplicate copies, and removes playlists whose discs are gone.
 
@@ -39,6 +40,8 @@ PBP files made here have been booted in **DuckStation** and **RetroArch** (PCSX 
 
 An archive holding one file or one folder is extracted next to itself; anything else gets a folder named after the archive. Files get their names only once the whole archive has been read without errors, so a damaged or incomplete archive leaves nothing behind. Not supported: archives with a password, and zips split into `.z01` parts.
 
+**Zip files…** makes zips from any files and folders you tick. With one zip each, files with the same name share a zip, and so do a `.cue` or `.gdi` and its tracks. **Select all** leaves saved games (`.srm`, `.sav`…) out, because emulators look for them next to the game. Zips suit cartridge games; most emulators can't open disc games in a zip, so use CHD for those.
+
 Leave the zips of arcade sets (MAME, FBNeo) alone: those emulators need them zipped.
 
 ## Using it
@@ -46,12 +49,14 @@ Leave the zips of arcade sets (MAME, FBNeo) alone: those emulators need them zip
 The menu has five sections: along the bottom in portrait, at the side in landscape.
 
 - **Games**: your games. Search, filter, tap to select, or use the arrow to see a game's files. Once something is selected, **M3U** makes playlists and **Convert** lets you pick a format.
-- **Extract**: the archives in your folder. Select some and tap **Extract**. With **Delete archives** on, an archive is removed once everything is out of it; if the app can't be sure that it was complete, or it holds links, the archive is kept.
+- **Archives**: the archives in your folder. Select some, or all of them, and tap **Extract**. **Zip files…** makes new ones; its originals are only deleted if you ask for it, after each zip has been read back. With **Delete archives** on, an archive is removed once everything is out of it; if the app can't be sure that it was complete, or it holds links, the archive is kept.
 - **Tidy up**: broken playlists, duplicate discs, and games found in more than one folder.
 - **Activity**: what's converting now and how earlier jobs went. Conversion carries on in the background with a notification and can be cancelled.
 - **Settings**: folders, compression, replacing files and deleting originals.
 
-To start, tap **Choose games folder** and pick the folder that holds your games (subfolders are scanned up to 6 levels deep).
+To start, tap **Choose games folder** and pick the folder that holds your games (subfolders are scanned up to 6 levels deep). Then use **Select all** to convert or extract everything in it.
+
+The built-in picker shows internal storage and SD cards. Tap **Use this folder** for a whole folder, or tick single games or archives to have just those selected; the folder button in **Games** and **Archives** opens it again. It needs Android's "all files access" permission. Without that, **Use Android's picker instead** still works, for everything except making zips.
 
 PBP compresses less than CHD, so a PBP made from CHDs is usually bigger (Dragon Valor: 502 MB of CHD became 659 MB). If your emulator reads CHD, an `.m3u` saves space.
 
@@ -73,7 +78,7 @@ Requirements: JDK 17+ and the Android SDK (compileSdk 36).
 ```sh
 ./gradlew assembleRelease      # app/build/outputs/apk/release/app-release.apk
 ./gradlew testDebugUnitTest    # JVM tests
-./gradlew connectedDebugAndroidTest  # extractor tests; pick a games folder in the app first
+./gradlew connectedDebugAndroidTest  # extractor tests; allow file access or pick a games folder in the app first
 ```
 
 Release builds are signed with the key described in `~/.android/file-organiser-signing/signing.properties` (`storeFile`, `storePassword`, `keyAlias`). If that file is missing, they use the debug key, which is fine for sideloading your own build.
@@ -97,8 +102,9 @@ app/src/main/java/com/fileorganiser/
 │   ├── PbpWriter.kt    PBP / PSTITLEIMG / PSISOIMG writer, parallel raw-deflate
 │   ├── ArchiveSet.kt, ArchiveEnd.kt  finds archives and their parts
 │   └── GameScanner.kt  groups files into games, builds playlist lines
-├── storage/     Storage Access Framework scanning and file I/O
-├── work/        job queue, foreground service, and the extractor (libarchive)
+├── storage/     scanning and file I/O through the Storage Access Framework;
+│                FilesProvider.kt serves plain files the same way, for the built-in picker
+├── work/        job queue, foreground service, the extractor (libarchive) and Zipper.kt
 └── ui/          Jetpack Compose UI
 ```
 

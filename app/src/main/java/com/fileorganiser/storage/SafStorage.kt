@@ -3,6 +3,7 @@ package com.fileorganiser.storage
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
@@ -17,6 +18,7 @@ import com.fileorganiser.core.PbpFile
 import com.fileorganiser.core.Playlists
 import com.fileorganiser.core.ScannedFile
 import com.fileorganiser.core.SourceFile
+import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.channels.SeekableByteChannel
@@ -56,6 +58,20 @@ class Library(
                 }
             }
             .map { it.second to it.third }
+    }
+
+    /** Ids of the games and the archives that [picked] belong to; tracks lead to the game whose cue lists them. */
+    fun containing(context: Context, picked: Set<File>): Pair<Set<String>, Set<String>> {
+        fun SafFile.isPicked() = StorageFiles.file(handle.uri.authority, handle.documentId) in picked
+        val chosen = filesByDir.values.flatten().filter { it.isPicked() }.map { it.handle.documentId }.toSet()
+        val dirs = filesByDir.filterValues { files -> files.any { it.handle.documentId in chosen } }.keys
+        val direct = games.filter { g -> (g.discs.map { it.file } + g.duplicates).any { it.handle.documentId in chosen } }
+        val viaCue = (games - direct.toSet()).filter { g ->
+            g.discs.any { it.file.extension == "cue" && dirs.any { d -> d.take(it.file.dir.size) == it.file.dir } } &&
+                runCatching { sourceFiles(context, g) }.getOrDefault(emptyList()).any { it.handle.documentId in chosen }
+        }
+        return (direct + viaCue).map { it.id }.toSet() to
+            archives.filter { a -> a.problem == null && a.volumes.any { it.handle.documentId in chosen } }.map { it.id }.toSet()
     }
 
     fun dirUri(path: List<String>): Uri? = dirDocs[path]
@@ -131,7 +147,7 @@ object SafStorage {
                 Document.COLUMN_SIZE,
             )
             val subdirs = mutableListOf<Pair<String, String>>()
-            (resolver.query(childrenUri, projection, null, null, null) ?: error("Can't list ${path.joinToString("/")}")).use { c ->
+            (resolver.query(childrenUri, projection, null, null, null) ?: error("Can't open ${path.joinToString("/").ifEmpty { "the folder. It may be gone, or the app lost access to it" }}")).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
@@ -244,6 +260,10 @@ object SafStorage {
     /** A user-readable name for a tree, e.g. "primary:Games/PSX" -> "Games/PSX". */
     fun displayPath(treeUri: Uri): String {
         val id = DocumentsContract.getTreeDocumentId(treeUri)
+        if (treeUri.authority == StorageFiles.AUTHORITY) {
+            val internal = Environment.getExternalStorageDirectory().path
+            return if (id == internal || id.startsWith("$internal/")) "Internal storage" + id.removePrefix(internal) else id.removePrefix("/storage/")
+        }
         val volume = id.substringBefore(':')
         val path = id.substringAfter(':', "")
         val prefix = if (volume == "primary") "Internal storage" else volume

@@ -17,11 +17,11 @@ android {
         applicationId = "com.fileorganiser"
         minSdk = 24
         targetSdk = 36
-        versionCode = 7
+        versionCode = 8
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 32-bit x86 devices are practically extinct; leaving them out saves 2 MB.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionName = "1.4.0"
+        versionName = "1.5.0"
     }
 
     signingConfigs {

@@ -74,6 +74,9 @@ internal fun GamesScreen(ui: UiState, actions: AppActions) {
                     contentDescription = if (searching) "Close search" else "Search",
                 )
             }
+            IconButton(onClick = actions.pickFolder) {
+                Icon(painterResource(R.drawable.ic_folder), contentDescription = "Browse files")
+            }
             IconButton(onClick = actions.rescan, enabled = !ui.scanning) {
                 Icon(painterResource(R.drawable.ic_refresh), contentDescription = "Rescan")
             }

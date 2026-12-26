@@ -2,12 +2,14 @@ package com.fileorganiser.work
 
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.fileorganiser.core.ArchiveSet
 import com.fileorganiser.storage.SafDoc
 import com.fileorganiser.storage.SafStorage
+import com.fileorganiser.storage.StorageFiles
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -17,10 +19,11 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 
 /**
- * Extracts real archives with the native library through Android's own storage provider. Needs the app
- * to have been given a games folder; everything happens in a "file-organiser-test" folder inside it.
+ * Extracts real archives with the native library on a real device. Needs the app to
+ * have been given access to all files or a games folder; everything happens in a "file-organiser-test" folder inside it.
  */
 @RunWith(AndroidJUnit4::class)
 class ExtractorDeviceTest {
@@ -31,9 +34,11 @@ class ExtractorDeviceTest {
 
     @Before
     fun setUp() {
-        val granted = context.contentResolver.persistedUriPermissions.firstOrNull { it.isWritePermission }
-        assumeTrue("choose a games folder in the app first", granted != null)
-        tree = granted!!.uri
+        // With access to all files this goes through FilesProvider, like the built-in picker; otherwise through Android's storage.
+        val folder = if (StorageFiles.allowed(context)) StorageFiles.treeUri(File(Environment.getExternalStorageDirectory(), "ROMs").apply { mkdirs() })
+        else context.contentResolver.persistedUriPermissions.firstOrNull { it.isWritePermission }?.uri
+        assumeTrue("allow access to all files or choose a games folder in the app first", folder != null)
+        tree = folder!!
         clean()
     }
 

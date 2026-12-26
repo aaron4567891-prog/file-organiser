@@ -103,7 +103,7 @@ private fun LinkRow(title: String, detail: String, onClick: () -> Unit) =
     }
 
 @Composable
-private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) = Row(
+internal fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().heightIn(min = 48.dp).selectable(selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = 16.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {

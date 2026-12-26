@@ -1,22 +1,17 @@
 package com.fileorganiser.work
 
+import android.app.Application
 import android.content.Context
-import android.content.pm.ProviderInfo
-import android.database.Cursor
-import android.database.MatrixCursor
 import android.net.Uri
-import android.os.CancellationSignal
-import android.os.ParcelFileDescriptor
-import android.provider.DocumentsContract
-import android.provider.DocumentsContract.Document
-import android.provider.DocumentsProvider
 import androidx.test.core.app.ApplicationProvider
 import com.fileorganiser.core.ArchiveEnd
 import com.fileorganiser.core.ConversionException
 import com.fileorganiser.core.RAW_SECTOR_SIZE
 import com.fileorganiser.core.Target
+import com.fileorganiser.storage.FilesProvider
 import com.fileorganiser.storage.Library
 import com.fileorganiser.storage.SafStorage
+import com.fileorganiser.storage.StorageFiles
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,64 +21,12 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.Random
-
-/** A documents provider over a plain folder, standing in for the phone's storage. */
-class FolderProvider : DocumentsProvider() {
-    override fun onCreate() = true
-    override fun queryRoots(projection: Array<out String>?): Cursor = MatrixCursor(arrayOf("root_id"))
-    override fun isChildDocument(parent: String, child: String) = child.startsWith(parent)
-
-    private fun file(id: String) = if (id == "root") root else File(root, id.removePrefix("root/"))
-    private fun MatrixCursor.add(id: String): MatrixCursor = apply {
-        val f = file(id)
-        val mime = if (f.isDirectory) Document.MIME_TYPE_DIR else "application/octet-stream"
-        addRow(columnNames.map {
-            when (it) {
-                Document.COLUMN_DOCUMENT_ID -> id
-                Document.COLUMN_DISPLAY_NAME -> f.name
-                Document.COLUMN_MIME_TYPE -> mime
-                Document.COLUMN_SIZE -> f.length()
-                Document.COLUMN_FLAGS -> Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME or Document.FLAG_SUPPORTS_WRITE
-                else -> null
-            }
-        })
-    }
-
-    private val all = arrayOf(
-        Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS,
-    )
-
-    override fun queryDocument(id: String, projection: Array<out String>?): Cursor = MatrixCursor(projection ?: all).add(id)
-    override fun queryChildDocuments(id: String, projection: Array<out String>?, sort: String?): Cursor =
-        MatrixCursor(projection ?: all).also { c -> file(id).list()!!.sorted().forEach { c.add("$id/$it") } }
-
-    override fun openDocument(id: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor =
-        ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode))
-
-    override fun createDocument(parent: String, mime: String, name: String): String {
-        if (mime == Document.MIME_TYPE_DIR) return "$parent/$name".also { check(file(it).mkdir()) }
-        check(File(file(parent), name).createNewFile())
-        return "$parent/$name"
-    }
-
-    override fun renameDocument(id: String, name: String): String {
-        val f = file(id)
-        check(!File(f.parentFile, name).exists() && f.renameTo(File(f.parentFile, name)))
-        return id.substringBeforeLast('/') + "/" + name
-    }
-
-    override fun deleteDocument(id: String) = check(file(id).deleteRecursively()) { "locked: $id" }
-
-    companion object {
-        lateinit var root: File
-    }
-}
 
 /** Runs the real queue against real files, above all to see what "Delete originals" removes. */
 @RunWith(RobolectricTestRunner::class)
@@ -93,18 +36,11 @@ class ConversionManagerTest {
     val tmp = TemporaryFolder()
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
-    private val tree: Uri = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root")
+    private val tree: Uri get() = StorageFiles.treeUri(tmp.root)
 
     @Before
     fun setUp() {
-        FolderProvider.root = tmp.root
-        Robolectric.buildContentProvider(FolderProvider::class.java).create(ProviderInfo().apply {
-            authority = AUTHORITY
-            exported = true
-            grantUriPermissions = true
-            readPermission = "android.permission.MANAGE_DOCUMENTS"
-            writePermission = "android.permission.MANAGE_DOCUMENTS"
-        })
+        shadowOf(context as Application).grantPermissions(*StorageFiles.OLD_PERMISSIONS)
         ConversionManager.clearResults()
     }
 
@@ -326,7 +262,7 @@ class ConversionManagerTest {
         assertEquals(2, scan().games.size)
         val out = File(tmp.root, "out").apply { mkdir() }
         val library = scan()
-        val outTree = DocumentsContract.buildTreeDocumentUri(AUTHORITY, "root/out")
+        val outTree = StorageFiles.treeUri(out)
         ConversionManager.enqueue(context, Target.CHD, library.games, library, ConversionOptions(6, true, outTree, true))
         while (ConversionManager.state.value.running) Thread.sleep(20)
         assertEquals(1, ConversionManager.state.value.results.count { it.success })
@@ -419,7 +355,34 @@ class ConversionManagerTest {
         }
     }
 
-    private companion object {
-        const val AUTHORITY = "com.fileorganiser.test.documents"
+    @Test
+    fun pickedFilesLeadToTheirGameOrArchive() {
+        disc("G (Disc 1)", 1); disc("G (Disc 2)", 2); disc("Other", 3)
+        put("A.part1.rar", "x"); put("A.part2.rar", "x"); put("notes.txt", "x")
+        val library = scan()
+        fun pick(name: String) = library.containing(context, setOf(File(tmp.root, name))).let { (games, archives) ->
+            library.games.filter { it.id in games }.map { it.title } + library.archives.filter { it.id in archives }.map { it.title }
+        }
+        assertEquals(listOf("G"), pick("G (Disc 2).cue"))
+        assertEquals(listOf("G"), pick("G (Disc 1).bin")) // through its cue
+        assertEquals(listOf("Other"), pick("Other.cue"))
+        assertEquals(listOf("A"), pick("A.part2.rar"))
+        assertEquals(emptyList<String>(), pick("notes.txt"))
+    }
+
+    @Test
+    fun plainFilesAreNeverOverwrittenOrReachedFromOutsideTheFolder() {
+        put("a.txt", "a"); put("b.txt", "b"); File(tmp.root, "sub").mkdir(); put("sub/a.txt", "old")
+        val root = SafStorage.treeRoot(tree)
+        val a = SafStorage.findChild(context, root, "a.txt")!!
+        assertTrue(runCatching { SafStorage.rename(context, a, "b.txt") }.isFailure)
+        assertFalse(SafStorage.move(context, a, root, SafStorage.findChild(context, root, "sub")!!))
+        assertTrue(runCatching { SafStorage.createFile(context, root, "../evil.txt") }.isFailure)
+        assertEquals("b", File(tmp.root, "b.txt").readText())
+        assertEquals("old", File(tmp.root, "sub/a.txt").readText())
+        val provider = FilesProvider()
+        assertTrue(provider.isChildDocument("/s/ROMs", "/s/ROMs/x/y"))
+        assertFalse(provider.isChildDocument("/s/ROMs", "/s/ROMs2/x"))
+        assertFalse(provider.isChildDocument("/s/ROMs", "/s/ROMs/../x"))
     }
 }

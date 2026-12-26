@@ -49,18 +49,20 @@ data class ConversionOptions(
 
 data class Task(
     val id: Long,
-    /** What to make out of [game], or null when this task extracts [archive]. */
+    /** What to make out of [game], or null when this task extracts [archive] or makes [zip]. */
     val kind: Target?,
     private val gameOrNull: Game<SafDoc>?,
-    val library: Library,
+    private val libraryOrNull: Library?,
     val options: ConversionOptions,
     val archive: ArchiveSet<SafDoc>? = null,
+    val zip: ZipJob? = null,
 ) {
     val game: Game<SafDoc> get() = gameOrNull!!
-    val title: String get() = archive?.title ?: game.title
+    val library: Library get() = libraryOrNull!!
+    val title: String get() = zip?.name ?: archive?.title ?: game.title
     val label: String
         get() = when (kind) {
-            null -> "Extracting"
+            null -> if (zip != null) "Making a zip" else "Extracting"
             Target.M3U -> "Writing playlist"
             else -> "Converting to ${kind.label}"
         }
@@ -111,6 +113,11 @@ object ConversionManager {
     fun extract(context: Context, archives: List<ArchiveSet<SafDoc>>, library: Library, options: ConversionOptions) =
         start(context, archives.map { Task(nextId++, null, null, library, options, it) })
 
+    /** Makes zips; [deleteOriginals] removes what's in each one after it has been read back. */
+    @Synchronized
+    fun zip(context: Context, jobs: List<ZipJob>, deleteOriginals: Boolean) =
+        start(context, jobs.map { Task(nextId++, null, null, null, ConversionOptions(6, false, null, deleteOriginals), zip = it) })
+
     private fun start(context: Context, tasks: List<Task>) {
         if (tasks.isEmpty()) return
         val app = context.applicationContext
@@ -151,7 +158,7 @@ object ConversionManager {
             val task = poll() ?: break
             val result = try {
                 when (task.kind) {
-                    null -> extract(context, task)
+                    null -> if (task.zip != null) zip(task) else extract(context, task)
                     Target.M3U -> writePlaylist(context, task)
                     else -> convert(context, task)
                 }
@@ -195,6 +202,21 @@ object ConversionManager {
         }
         val files = "${r.files} file${if (r.files == 1) "" else "s"}"
         return TaskResult(task.id, task.title, null, true, "Extracted to ${r.name} · $files · ${formatBytes(r.bytes)}$deleted")
+    }
+
+    private suspend fun zip(task: Task): TaskResult {
+        val job = task.zip!!
+        var phase = ""
+        var since = 0L
+        val r = Zipper.zip(job, task.options.deleteOriginals) { status, progress, bytes ->
+            if (status != phase) { phase = status; since = SystemClock.elapsedRealtime(); setStatus(status) }
+            val elapsed = (SystemClock.elapsedRealtime() - since).coerceAtLeast(1)
+            _state.update { it.copy(progress = progress, bytesPerSecond = bytes * 1000 / elapsed) }
+        }
+        if (r.skipped) return TaskResult(task.id, task.title, null, true, "${job.name}.zip already exists (skipped)")
+        val files = "${r.files} file${if (r.files == 1) "" else "s"}"
+        val note = if (r.note.isEmpty()) "" else "\n${r.note}"
+        return TaskResult(task.id, task.title, null, true, "Created ${job.name}.zip · $files · ${formatBytes(r.from)} to ${formatBytes(r.size)}$note")
     }
 
     // ---- M3U -------------------------------------------------------------------------

@@ -2,9 +2,6 @@ package com.fileorganiser.ui
 
 import android.app.Application
 import android.content.Context
-import android.content.Intent
-import android.content.pm.ProviderInfo
-import android.provider.DocumentsContract
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -14,15 +11,15 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.fileorganiser.storage.StorageFiles
 import com.fileorganiser.work.ConversionManager
-import com.fileorganiser.work.FolderProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
-import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -47,19 +44,8 @@ class MainScreenTest {
         File(tmp.root, "G.m3u").writeText("G (Disc 1).chd\nG (Disc 2).chd\n")
 
         val app = ApplicationProvider.getApplicationContext<Application>()
-        FolderProvider.root = tmp.root
-        val authority = "com.fileorganiser.test.documents"
-        Robolectric.buildContentProvider(FolderProvider::class.java).create(ProviderInfo().apply {
-            this.authority = authority
-            exported = true
-            grantUriPermissions = true
-            readPermission = "android.permission.MANAGE_DOCUMENTS"
-            writePermission = "android.permission.MANAGE_DOCUMENTS"
-        })
-        val tree = DocumentsContract.buildTreeDocumentUri(authority, "root")
-        app.contentResolver.takePersistableUriPermission(
-            tree, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-        )
+        shadowOf(app).grantPermissions(*StorageFiles.OLD_PERMISSIONS)
+        val tree = StorageFiles.treeUri(tmp.root)
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
             .putString("folder", tree.toString()).putBoolean("delete_originals", true).commit()
 
