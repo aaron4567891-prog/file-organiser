@@ -17,8 +17,11 @@ android {
         applicationId = "com.fileorganiser"
         minSdk = 24
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.3.0"
+        versionCode = 7
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // 32-bit x86 devices are practically extinct; leaving them out saves 2 MB.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        versionName = "1.4.0"
     }
 
     signingConfigs {
@@ -67,11 +70,14 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling:1.11.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.tukaani:xz:1.10")
+    implementation("me.zhanghai.android.libarchive:library:1.1.6")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.11.4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.11.4")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
 }

@@ -63,6 +63,7 @@ class MainScreenTest {
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
             .putString("folder", tree.toString()).putBoolean("delete_originals", true).commit()
 
+        ConversionManager.clearResults() // other tests share it
         val vm = MainViewModel(app)
         compose.setContent { MainScreen(vm) }
         waitFor("Multi-disc 1")

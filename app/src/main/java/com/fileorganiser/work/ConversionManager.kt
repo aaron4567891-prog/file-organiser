@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.SystemClock
 import android.provider.DocumentsContract
 import androidx.core.content.ContextCompat
+import com.fileorganiser.core.ArchiveSet
 import com.fileorganiser.core.BinWriter
 import com.fileorganiser.core.CcdParser
 import com.fileorganiser.core.ChdFile
@@ -48,16 +49,27 @@ data class ConversionOptions(
 
 data class Task(
     val id: Long,
-    val kind: Target,
-    val game: Game<SafDoc>,
+    /** What to make out of [game], or null when this task extracts [archive]. */
+    val kind: Target?,
+    private val gameOrNull: Game<SafDoc>?,
     val library: Library,
     val options: ConversionOptions,
-)
+    val archive: ArchiveSet<SafDoc>? = null,
+) {
+    val game: Game<SafDoc> get() = gameOrNull!!
+    val title: String get() = archive?.title ?: game.title
+    val label: String
+        get() = when (kind) {
+            null -> "Extracting"
+            Target.M3U -> "Writing playlist"
+            else -> "Converting to ${kind.label}"
+        }
+}
 
 data class TaskResult(
     val id: Long,
     val title: String,
-    val kind: Target,
+    val kind: Target?,
     val success: Boolean,
     val message: String,
 )
@@ -91,10 +103,18 @@ object ConversionManager {
     val state: StateFlow<ConversionState> = _state.asStateFlow()
 
     @Synchronized
-    fun enqueue(context: Context, kind: Target, games: List<Game<SafDoc>>, library: Library, options: ConversionOptions) {
-        if (games.isEmpty()) return
+    fun enqueue(context: Context, kind: Target, games: List<Game<SafDoc>>, library: Library, options: ConversionOptions) =
+        start(context, games.map { Task(nextId++, kind, it, library, options) })
+
+    /** Extracts [archives]; ConversionOptions.deleteOriginals removes each one that extracted completely. */
+    @Synchronized
+    fun extract(context: Context, archives: List<ArchiveSet<SafDoc>>, library: Library, options: ConversionOptions) =
+        start(context, archives.map { Task(nextId++, null, null, library, options, it) })
+
+    private fun start(context: Context, tasks: List<Task>) {
+        if (tasks.isEmpty()) return
         val app = context.applicationContext
-        games.forEach { queue.addLast(Task(nextId++, kind, it, library, options)) }
+        queue.addAll(tasks)
         _state.update { it.copy(running = true, queued = queue.size) }
         ContextCompat.startForegroundService(app, Intent(app, ConversionService::class.java))
         if (worker == null) {
@@ -131,14 +151,15 @@ object ConversionManager {
             val task = poll() ?: break
             val result = try {
                 when (task.kind) {
+                    null -> extract(context, task)
                     Target.M3U -> writePlaylist(context, task)
                     else -> convert(context, task)
                 }
             } catch (e: CancellationException) {
-                finish(TaskResult(task.id, task.game.title, task.kind, false, "Cancelled"))
+                finish(TaskResult(task.id, task.title, task.kind, false, "Cancelled"))
                 throw e
             } catch (e: Throwable) {
-                TaskResult(task.id, task.game.title, task.kind, false, e.message ?: e.javaClass.simpleName)
+                TaskResult(task.id, task.title, task.kind, false, e.message ?: e.javaClass.simpleName)
             }
             finish(result)
         }
@@ -146,6 +167,34 @@ object ConversionManager {
 
     private fun finish(result: TaskResult) = _state.update {
         it.copy(results = (listOf(result) + it.results).take(100), finishedCount = it.finishedCount + 1)
+    }
+
+    // ---- archives --------------------------------------------------------------------
+
+    /** Replaced in tests that run without the native library. */
+    internal var extractor: (Context) -> Extractor = { Extractor(it) }
+
+    private suspend fun extract(context: Context, task: Task): TaskResult {
+        val set = task.archive!!
+        val dir = task.library.dirUri(set.dir) ?: error("Folder not found")
+        setStatus("Extracting")
+        val start = SystemClock.elapsedRealtime()
+        val r = extractor(context).extract(set, dir) { progress, bytes ->
+            val elapsed = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1)
+            _state.update { it.copy(progress = progress, bytesPerSecond = bytes * 1000 / elapsed) }
+        }
+        if (r.skipped) return TaskResult(task.id, task.title, null, true, "${r.name} already exists (skipped)")
+        val deleted = when {
+            !task.options.deleteOriginals -> ""
+            r.keep != null -> "\nArchive kept: ${r.keep}"
+            else -> {
+                val (gone, kept) = set.volumes.partition { SafStorage.delete(context, it.handle.uri) }
+                if (kept.isEmpty()) "\nDeleted the archive (${formatBytes(gone.sumOf { it.size })})"
+                else "\nCouldn't delete: ${kept.joinToString { it.name }}"
+            }
+        }
+        val files = "${r.files} file${if (r.files == 1) "" else "s"}"
+        return TaskResult(task.id, task.title, null, true, "Extracted to ${r.name} · $files · ${formatBytes(r.bytes)}$deleted")
     }
 
     // ---- M3U -------------------------------------------------------------------------
@@ -204,7 +253,7 @@ object ConversionManager {
 
     private suspend fun convert(context: Context, task: Task): TaskResult {
         val game = task.game
-        game.blockerFor(task.kind)?.let { error(it) }
+        game.blockerFor(task.kind!!)?.let { error(it) }
         val outDir = task.options.outputTree?.let { SafStorage.treeRoot(it) }
             ?: task.library.dirUri(game.commonDir)
             ?: error("Output folder not found")
@@ -279,7 +328,7 @@ object ConversionManager {
             else -> deleteOriginals(context, task, sources)
         }
         val what = if (task.kind == Target.PBP) names.single()
-        else "${discs.size} ${task.kind.label} disc${if (discs.size > 1) "s" else ""}"
+        else "${discs.size} ${task.kind!!.label} disc${if (discs.size > 1) "s" else ""}"
         val from = if (task.kind == Target.PBP) " · ${discs.size} disc${if (discs.size > 1) "s" else ""}" else ""
         return TaskResult(task.id, game.title, task.kind, true, "Created $what$from · ${formatBytes(size)}$deleted")
     }
@@ -336,7 +385,7 @@ object ConversionManager {
 
     /** Reads every .part file back and compares it with its source; throws on any difference. */
     private suspend fun verifyAll(
-        context: Context, kind: Target, discs: List<Source>, outputs: List<List<Output>>, digests: List<ByteArray>,
+        context: Context, kind: Target?, discs: List<Source>, outputs: List<List<Output>>, digests: List<ByteArray>,
     ) {
         fun source(o: Output) = SafStorage.source(context, o.uri!!, o.name)
         val written = when (kind) {

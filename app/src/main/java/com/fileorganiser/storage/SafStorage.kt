@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import com.fileorganiser.core.ArchiveFinder
+import com.fileorganiser.core.ArchiveSet
 import com.fileorganiser.core.CueParser
 import com.fileorganiser.core.FileResolver
 import com.fileorganiser.core.Game
@@ -32,6 +34,7 @@ class Library(
     private val dirDocs: Map<List<String>, Uri>,
     /** Playlists whose every entry points at a file that is gone. */
     val brokenPlaylists: List<SafFile>,
+    val archives: List<ArchiveSet<SafDoc>> = emptyList(),
 ) {
     /**
      * Playlists that only list files in [gone], including one made for [game] after this scan.
@@ -161,7 +164,7 @@ object SafStorage {
             val text = readText(resolver, m3u.handle.uri) ?: return@filter false
             Playlists.isBroken(m3u.dir, text, MAX_DEPTH) { dir, name -> (dir to name.lowercase()) in present }
         }
-        return Library(treeUri, games, files.groupBy { it.dir }, dirDocs, broken)
+        return Library(treeUri, games, files.groupBy { it.dir }, dirDocs, broken, ArchiveFinder.find(files))
     }
 
     fun readCueText(resolver: ContentResolver, cue: SafFile): String? =
@@ -201,6 +204,17 @@ object SafStorage {
     fun createFile(context: Context, dirUri: Uri, name: String): Uri =
         DocumentsContract.createDocument(context.contentResolver, dirUri, "application/octet-stream", name)
             ?: error("Couldn't create $name")
+
+    fun createFolder(context: Context, dirUri: Uri, name: String): Uri =
+        DocumentsContract.createDocument(context.contentResolver, dirUri, Document.MIME_TYPE_DIR, name)
+            ?: error("Couldn't create the folder $name")
+
+    /** False when the storage can't move things; nothing has changed then. */
+    fun move(context: Context, uri: Uri, from: Uri, to: Uri): Boolean = try {
+        DocumentsContract.moveDocument(context.contentResolver, uri, from, to) != null
+    } catch (_: Exception) {
+        false
+    }
 
     fun delete(context: Context, uri: Uri): Boolean = try {
         DocumentsContract.deleteDocument(context.contentResolver, uri)

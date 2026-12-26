@@ -22,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fileorganiser.R
-import com.fileorganiser.core.Target
 import com.fileorganiser.work.ConversionManager
 import com.fileorganiser.work.ConversionState
 import com.fileorganiser.work.TaskResult
@@ -34,7 +33,7 @@ internal fun ActivityScreen(state: ConversionState, actions: AppActions) {
     if (!state.running && state.results.isEmpty()) {
         Column {
             ScreenHeader("Activity")
-            EmptyState(R.drawable.ic_activity, "Nothing running", "Conversions and new playlists show up here.")
+            EmptyState(R.drawable.ic_activity, "Nothing running", "Conversions, extractions and new playlists show up here.")
         }
         return
     }
@@ -55,9 +54,9 @@ private fun Current(state: ConversionState, onCancel: () -> Unit) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(task?.game?.title ?: "Starting…", style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(task?.title ?: "Starting…", style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (task != null) Text(
-                    if (task.kind == Target.M3U) "Writing playlist" else "Converting to ${task.kind.label}",
+                    task.label,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

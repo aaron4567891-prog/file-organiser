@@ -87,7 +87,7 @@ class ConversionService : Service() {
     private fun buildNotification(state: ConversionState) =
         NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_disc)
-            .setContentTitle(state.current?.game?.title ?: getString(R.string.app_name))
+            .setContentTitle(state.current?.title ?: getString(R.string.app_name))
             .setContentText(
                 buildString {
                     append(state.status.ifEmpty { "Working…" })

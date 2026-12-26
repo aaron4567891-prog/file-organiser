@@ -66,6 +66,7 @@ import com.fileorganiser.work.ConversionState
 /** The sections in the app's menu. */
 internal enum class Section(val label: String, @DrawableRes val icon: Int) {
     GAMES("Games", R.drawable.ic_disc),
+    EXTRACT("Extract", R.drawable.ic_archive),
     TIDY("Tidy up", R.drawable.ic_tidy),
     ACTIVITY("Activity", R.drawable.ic_activity),
     SETTINGS("Settings", R.drawable.ic_settings),
@@ -83,6 +84,8 @@ internal class AppActions(
     val changeSettings: ((Settings) -> Settings) -> Unit = {},
     val makePlaylists: () -> Unit = {},
     val convert: () -> Unit = {},
+    val selectArchives: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    val extract: () -> Unit = {},
     val removePlaylists: () -> Unit = {},
     val cancel: () -> Unit = {},
     val clearResults: () -> Unit = {},
@@ -96,6 +99,7 @@ fun MainScreen(vm: MainViewModel) {
     var section by rememberSaveable { mutableStateOf(Section.GAMES) }
     var choosing by rememberSaveable { mutableStateOf(false) }
     var confirmDelete by rememberSaveable { mutableStateOf<Target?>(null) }
+    var extracting by rememberSaveable { mutableStateOf(false) }
     var confirmPlaylists by remember { mutableStateOf<List<SafFile>>(emptyList()) }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
@@ -106,11 +110,12 @@ fun MainScreen(vm: MainViewModel) {
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
-    fun start(kind: Target) {
+    fun launch(work: () -> Unit) {
         if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        vm.start(kind)
+        work()
         section = Section.ACTIVITY
     }
+    fun start(kind: Target) = launch { vm.start(kind) }
 
     LaunchedEffect(ui.message) {
         ui.message?.let {
@@ -132,6 +137,8 @@ fun MainScreen(vm: MainViewModel) {
             changeSettings = vm::updateSettings,
             makePlaylists = { start(Target.M3U) },
             convert = { choosing = true },
+            selectArchives = vm::selectArchives,
+            extract = { extracting = true },
             removePlaylists = { confirmPlaylists = ui.library?.brokenPlaylists.orEmpty() },
             cancel = vm::cancel,
             clearResults = vm::clearResults,
@@ -157,6 +164,11 @@ fun MainScreen(vm: MainViewModel) {
             )
         }
     }
+    if (extracting) ExtractDialog(
+        ui.chosenArchives, ui.settings.deleteArchives,
+        onDeleteChange = { v -> vm.updateSettings { it.copy(deleteArchives = v) } },
+        onConfirm = { extracting = false; launch { vm.extract() } }, onDismiss = { extracting = false },
+    )
     if (confirmPlaylists.isNotEmpty()) ConfirmDialog(
         "Delete ${plural(confirmPlaylists.size, "playlist")}?", "Delete",
         onConfirm = { vm.removeBrokenPlaylists(confirmPlaylists); confirmPlaylists = emptyList() },
@@ -190,6 +202,7 @@ internal fun AppFrame(
         saved.SaveableStateProvider(section) {
             when (section) {
                 Section.GAMES -> GamesScreen(ui, actions)
+                Section.EXTRACT -> ExtractScreen(ui, actions)
                 Section.TIDY -> TidyScreen(ui, conversion.running, actions)
                 Section.ACTIVITY -> ActivityScreen(conversion, actions)
                 Section.SETTINGS -> SettingsScreen(ui.folder, ui.settings, actions)

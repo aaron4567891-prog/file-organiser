@@ -11,6 +11,7 @@ import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import com.fileorganiser.core.ArchiveFinder
 import com.fileorganiser.core.GameScanner
 import com.fileorganiser.core.ScannedFile
 import com.fileorganiser.core.Target
@@ -53,9 +54,9 @@ class ScreenshotTest {
             "Metal Gear Solid (Europe) (Disc 1).cue", "Metal Gear Solid (Europe) (Disc 2).cue", "Crash Bandicoot (USA).chd",
         ).map { file("PSX/$it") }
         val games = GameScanner.scan(names) { null }
-        val library = Library(Uri.EMPTY, games, emptyMap(), emptyMap(), listOf(file("PSX/Xenogears.m3u"), file("PSX/Riven.m3u")))
+        val library = Library(Uri.EMPTY, games, emptyMap(), emptyMap(), listOf(file("PSX/Xenogears.m3u"), file("PSX/Riven.m3u")), ArchiveFinder.find(listOf("Chrono Cross (USA).7z", "Vagrant Story (USA).zip", "Xenogears (USA).part1.rar", "Xenogears (USA).part2.rar", "Riven (Europe).part2.rar", "Ape Escape.iso.gz").map { file("PSX/$it") }))
         val folder = Uri.parse("content://com.android.externalstorage.documents/tree/primary%3AROMs")
-        val full = UiState(folder = folder, library = library, selected = games.take(2).map { it.id }.toSet())
+        val full = UiState(folder = folder, library = library, selected = games.take(2).map { it.id }.toSet(), selectedArchives = setOf("PSX/Chrono Cross (USA).7z"))
         val busy = ConversionState(
             running = true, queued = 3, progress = .42f, bytesPerSecond = 48_000_000, status = "Converting disc 1 of 2",
             current = Task(1, Target.PBP, games[1], library, ConversionOptions(6, false, null)),

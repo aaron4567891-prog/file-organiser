@@ -11,6 +11,8 @@ import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsProvider
 import androidx.test.core.app.ApplicationProvider
+import com.fileorganiser.core.ArchiveEnd
+import com.fileorganiser.core.ConversionException
 import com.fileorganiser.core.RAW_SECTOR_SIZE
 import com.fileorganiser.core.Target
 import com.fileorganiser.storage.Library
@@ -28,6 +30,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.Random
 
 /** A documents provider over a plain folder, standing in for the phone's storage. */
@@ -64,6 +67,7 @@ class FolderProvider : DocumentsProvider() {
         ParcelFileDescriptor.open(file(id), ParcelFileDescriptor.parseMode(mode))
 
     override fun createDocument(parent: String, mime: String, name: String): String {
+        if (mime == Document.MIME_TYPE_DIR) return "$parent/$name".also { check(file(it).mkdir()) }
         check(File(file(parent), name).createNewFile())
         return "$parent/$name"
     }
@@ -74,7 +78,7 @@ class FolderProvider : DocumentsProvider() {
         return id.substringBeforeLast('/') + "/" + name
     }
 
-    override fun deleteDocument(id: String) = check(file(id).delete()) { "locked: $id" }
+    override fun deleteDocument(id: String) = check(file(id).deleteRecursively()) { "locked: $id" }
 
     companion object {
         lateinit var root: File
@@ -337,6 +341,82 @@ class ConversionManagerTest {
         put("Dead.m3u", "Dead (Disc 1).chd\nDead (Disc 2).chd\n")
         put("Abs.m3u", "/storage/emulated/0/x.chd\n")
         assertEquals(listOf("Dead.m3u"), scan().brokenPlaylists.map { it.name })
+    }
+
+    /** Stands in for the native library, which only runs on Android. */
+    private class FakeReader(names: List<String>, override val end: ArchiveEnd, private val damaged: Boolean) : ArchiveReader {
+        private val left = names.toMutableList()
+        private var unread = false
+        override val progress = 0f
+        override fun next(): ArchiveReader.Entry? {
+            unread = true
+            return left.removeFirstOrNull()?.let { ArchiveReader.Entry(it, ArchiveReader.Kind.FILE, 4) }
+        }
+
+        override fun read(buffer: ByteBuffer): Int {
+            buffer.clear()
+            if (unread) buffer.put("data".toByteArray())
+            buffer.flip()
+            if (!unread && damaged && left.isEmpty()) throw ConversionException("damaged")
+            unread = false
+            return buffer.remaining()
+        }
+
+        override fun close() = Unit
+    }
+
+    private fun extract(vararg names: String, end: ArchiveEnd = ArchiveEnd.COMPLETE, damaged: Boolean = false, delete: Boolean = true): TaskResult {
+        ConversionManager.extractor = { c -> Extractor(c) { FakeReader(names.toList(), end, damaged) } }
+        val library = scan()
+        ConversionManager.clearResults()
+        ConversionManager.extract(context, library.archives, library, ConversionOptions(6, false, null, delete))
+        val stop = System.currentTimeMillis() + 30_000
+        while (ConversionManager.state.value.running && System.currentTimeMillis() < stop) Thread.sleep(20)
+        assertFalse("timed out", ConversionManager.state.value.running)
+        ConversionManager.extractor = { Extractor(it) }
+        return ConversionManager.state.value.results.single()
+    }
+
+    @Test
+    fun archivesAreOnlyDeletedOnceEverythingIsOut() {
+        fun reset() {
+            tmp.root.listFiles()!!.forEach { it.deleteRecursively() }
+            put("G.part1.rar", "x"); put("G.part2.rar", "x"); put("notes.txt", "keep")
+        }
+        val before = listOf("G.part1.rar", "G.part2.rar", "notes.txt")
+        val made = listOf("G/a.bin", "G/a.cue")
+
+        reset()
+        assertTrue(extract("a.bin", "a.cue", delete = false).success)
+        assertEquals(before.take(2) + made + "notes.txt", files())
+        // Already there: skipped, and the archive stays even with deleting on.
+        assertTrue("skipped" in extract("a.bin", "a.cue").message)
+        assertEquals(before.take(2) + made + "notes.txt", files())
+
+        reset()
+        assertTrue("Deleted the archive" in extract("a.bin", "a.cue").message)
+        assertEquals(made + "notes.txt", files())
+
+        reset()
+        assertTrue("Archive kept" in extract("a.bin", "a.cue", end = ArchiveEnd.UNKNOWN).message)
+        assertEquals(before.take(2) + made + "notes.txt", files())
+
+        // A file that's there already only counts when it's all the archive holds.
+        reset(); put("a.bin", "data")
+        assertTrue("skipped" in extract("a.bin").message)
+        assertEquals((before + "a.bin").sorted(), files())
+        assertTrue("Deleted the archive" in extract("a.bin", "a.cue").message)
+        assertEquals((made + "a.bin" + "notes.txt").sorted(), files())
+
+        for (bad in listOf<() -> TaskResult>(
+            { extract("a.bin", "a.cue", damaged = true) },
+            { extract("a.bin", "a.cue", end = ArchiveEnd.MORE_PARTS) },
+            { extract("a.bin", "../a.cue") },
+        )) {
+            reset()
+            assertFalse(bad().success)
+            assertEquals(before, files())
+        }
     }
 
     private companion object {

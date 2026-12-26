@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.fileorganiser.core.ArchiveSet
 import com.fileorganiser.core.Game
 import com.fileorganiser.core.Target
 import com.fileorganiser.storage.Library
@@ -31,6 +32,7 @@ data class Settings(
     val showSingleDisc: Boolean = false,
     val outputTree: Uri? = null,
     val deleteOriginals: Boolean = false,
+    val deleteArchives: Boolean = false,
 )
 
 data class UiState(
@@ -39,11 +41,15 @@ data class UiState(
     val scanError: String? = null,
     val library: Library? = null,
     val selected: Set<String> = emptySet(),
+    val selectedArchives: Set<String> = emptySet(),
     val settings: Settings = Settings(),
     val message: String? = null,
 ) {
     val games: List<Game<SafDoc>>
         get() = library?.games.orEmpty().filter { settings.showSingleDisc || it.isMultiDisc }
+
+    val chosenArchives: List<ArchiveSet<SafDoc>>
+        get() = library?.archives.orEmpty().filter { it.id in selectedArchives && it.problem == null }
 
     val selectedGames: List<Game<SafDoc>> get() = games.filter { it.id in selected }
 }
@@ -67,6 +73,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     showSingleDisc = prefs.getBoolean(KEY_SINGLE, false),
                     outputTree = output,
                     deleteOriginals = prefs.getBoolean(KEY_DELETE, false),
+                    deleteArchives = prefs.getBoolean(KEY_DELETE_ARCHIVES, false),
                 ),
             )
         }
@@ -93,7 +100,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun onFolderPicked(uri: Uri) {
         persist(uri)
         prefs.edit { putString(KEY_FOLDER, uri.toString()) }
-        _ui.update { it.copy(folder = uri, library = null, selected = emptySet()) }
+        _ui.update { it.copy(folder = uri, library = null, selected = emptySet(), selectedArchives = emptySet()) }
         rescan()
     }
 
@@ -116,7 +123,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     onSuccess = { lib ->
                         val ids = lib.games.map { it.id }.toSet()
                         val selected = if (keepSelection) s.selected.intersect(ids) else emptySet()
-                        s.copy(scanning = false, library = lib, selected = selected)
+                        val archives = if (keepSelection) s.selectedArchives.intersect(lib.archives.map { it.id }.toSet()) else emptySet()
+                        s.copy(scanning = false, library = lib, selected = selected, selectedArchives = archives)
                     },
                     onFailure = { e -> s.copy(scanning = false, scanError = e.message ?: "Scan failed") },
                 )
@@ -134,6 +142,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         s.copy(selected = if (on) s.selected + ids else s.selected - ids)
     }
 
+    fun selectArchives(ids: Set<String>, on: Boolean) = _ui.update {
+        it.copy(selectedArchives = if (on) it.selectedArchives + ids else it.selectedArchives - ids)
+    }
+
+    fun extract() {
+        val s = _ui.value
+        val library = s.library ?: return
+        val options = ConversionOptions(0, overwrite = false, outputTree = null, deleteOriginals = s.settings.deleteArchives)
+        ConversionManager.extract(getApplication(), s.chosenArchives, library, options)
+        showMessage("Queued ${s.chosenArchives.size} archive${if (s.chosenArchives.size == 1) "" else "s"}")
+    }
+
     fun clearSelection() = _ui.update { it.copy(selected = emptySet()) }
 
     fun updateSettings(change: (Settings) -> Settings) {
@@ -144,6 +164,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             putBoolean(KEY_OVERWRITE, s.overwrite)
             putBoolean(KEY_SINGLE, s.showSingleDisc)
             putBoolean(KEY_DELETE, s.deleteOriginals)
+            putBoolean(KEY_DELETE_ARCHIVES, s.deleteArchives)
         }
     }
 
@@ -205,5 +226,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         const val KEY_OVERWRITE = "overwrite"
         const val KEY_SINGLE = "single"
         const val KEY_DELETE = "delete_originals"
+        const val KEY_DELETE_ARCHIVES = "delete_archives"
     }
 }
