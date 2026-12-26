@@ -10,18 +10,18 @@ val signingFile = File(System.getProperty("user.home"), ".android/file-organiser
 val signing = Properties().apply { if (signingFile.exists()) signingFile.inputStream().use { load(it) } }
 
 android {
-    namespace = "com.fileorganiser"
+    namespace = "file.organiser"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.fileorganiser"
+        applicationId = "file.organiser"
         minSdk = 24
         targetSdk = 36
-        versionCode = 9
+        versionCode = 10
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 32-bit x86 devices are practically extinct; leaving them out saves 2 MB.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
-        versionName = "1.5.1"
+        versionName = "1.6.0"
     }
 
     signingConfigs {

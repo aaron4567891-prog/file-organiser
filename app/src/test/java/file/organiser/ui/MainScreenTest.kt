@@ -1,0 +1,95 @@
+package file.organiser.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import file.organiser.storage.StorageFiles
+import file.organiser.work.ConversionManager
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+
+/** Taps through the real screen over a folder of fake games. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [25], qualifiers = "w411dp-h891dp")
+class MainScreenTest {
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @get:Rule
+    val compose = createComposeRule()
+
+    private fun waitFor(text: String) = compose.waitUntil(10_000) {
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    @Test
+    fun convertMenuDuplicatesAndPlaylistCleanup() {
+        for (n in listOf("G (Disc 1).chd", "G (Disc 2).chd", "G (Disc 1) (1).chd")) File(tmp.root, n).writeText("x")
+        File(tmp.root, "Dead.m3u").writeText("Dead (Disc 1).chd\n")
+        File(tmp.root, "G.m3u").writeText("G (Disc 1).chd\nG (Disc 2).chd\n")
+
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(*StorageFiles.OLD_PERMISSIONS)
+        val tree = StorageFiles.treeUri(tmp.root)
+        app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+            .putString("folder", tree.toString()).putBoolean("delete_originals", true).commit()
+
+        ConversionManager.clearResults() // other tests share it
+        val vm = MainViewModel(app)
+        compose.setContent { MainScreen(vm) }
+        waitFor("Multi-disc 1")
+
+        // Nothing is selected at first, so there are no actions yet.
+        compose.onNodeWithText("Convert").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show files of G").performClick()
+        waitFor("Duplicate, not used: G (Disc 1) (1).chd")
+        compose.onNodeWithText("G").performClick()
+        waitFor("1 selected")
+
+        // Searching hides games but keeps them selected.
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("zzz")
+        waitFor("Nothing found")
+        compose.onNodeWithText("1 selected").assertExists()
+        compose.onNodeWithContentDescription("Close search").performClick()
+
+        // Pick a format, then the delete warning; cancelling starts nothing.
+        compose.onNodeWithText("Convert").performClick()
+        compose.onNodeWithText("Already CHD", substring = true).assertExists()
+        compose.onNodeWithText("CHD").assertIsNotEnabled()
+        compose.onNodeWithText("BIN/CUE or ISO").performClick()
+        compose.onNodeWithText("Delete originals after converting?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(false, ConversionManager.state.value.running)
+
+        // Every section opens from the menu.
+        compose.onNodeWithText("Activity").performClick()
+        waitFor("Nothing running")
+        compose.onNodeWithText("Settings").performClick()
+        waitFor("Games folder")
+
+        // Only the playlist whose discs are gone is offered and removed.
+        compose.onNodeWithText("Tidy up").performClick()
+        waitFor("Duplicate discs")
+        compose.onNodeWithText("Delete 1 playlist…").performClick()
+        compose.onNodeWithText("• Dead.m3u").assertExists()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitUntil(10_000) { !File(tmp.root, "Dead.m3u").exists() }
+        assertEquals(4, tmp.root.list()!!.size)
+    }
+}

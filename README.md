@@ -86,7 +86,7 @@ Release builds are signed with the key described in `~/.android/file-organiser-s
 ## How it works
 
 ```
-app/src/main/java/com/fileorganiser/
+app/src/main/java/file/organiser/
 ├── core/        plain Kotlin, no Android dependencies, unit-tested
 │   ├── CueSheet.kt     cue parser (INDEX 00/01, PREGAP, multi-FILE)
 │   ├── ChdFile.kt      CHD v5 reader; checks every hunk's CRC

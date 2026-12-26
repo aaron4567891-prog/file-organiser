@@ -46,7 +46,7 @@
         <!-- Only the system holds MANAGE_DOCUMENTS, so no other app can use this. -->
         <provider
             android:name=".storage.FilesProvider"
-            android:authorities="com.fileorganiser.files"
+            android:authorities="file.organiser.files"
             android:exported="true"
             android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS" />
