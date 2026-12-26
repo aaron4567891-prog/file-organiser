@@ -115,9 +115,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 result.fold(
                     onSuccess = { lib ->
                         val ids = lib.games.map { it.id }.toSet()
-                        val selected = if (keepSelection && s.library != null) s.selected.intersect(ids)
-                        else lib.games.filter { it.discs.size > 1 && !it.hasPbp }
-                            .map { it.id }.toSet()
+                        val selected = if (keepSelection) s.selected.intersect(ids) else emptySet()
                         s.copy(scanning = false, library = lib, selected = selected)
                     },
                     onFailure = { e -> s.copy(scanning = false, scanError = e.message ?: "Scan failed") },
@@ -130,9 +128,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         it.copy(selected = if (game.id in it.selected) it.selected - game.id else it.selected + game.id)
     }
 
-    fun selectAll(all: Boolean) = _ui.update { s ->
-        s.copy(selected = if (all) s.games.map { it.id }.toSet() else emptySet())
+    /** Selects or deselects [games], leaving games hidden by a search as they are. */
+    fun select(games: List<Game<SafDoc>>, on: Boolean) = _ui.update { s ->
+        val ids = games.map { it.id }.toSet()
+        s.copy(selected = if (on) s.selected + ids else s.selected - ids)
     }
+
+    fun clearSelection() = _ui.update { it.copy(selected = emptySet()) }
 
     fun updateSettings(change: (Settings) -> Settings) {
         _ui.update { it.copy(settings = change(it.settings)) }

@@ -5,15 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
-import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasScrollAction
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.fileorganiser.work.ConversionManager
 import com.fileorganiser.work.FolderProvider
@@ -41,8 +40,6 @@ class MainScreenTest {
         compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty()
     }
 
-    private fun show(text: String) = compose.onNode(hasScrollAction()).performScrollToNode(hasText(text, substring = true))
-
     @Test
     fun convertMenuDuplicatesAndPlaylistCleanup() {
         for (n in listOf("G (Disc 1).chd", "G (Disc 2).chd", "G (Disc 1) (1).chd")) File(tmp.root, n).writeText("x")
@@ -68,24 +65,43 @@ class MainScreenTest {
 
         val vm = MainViewModel(app)
         compose.setContent { MainScreen(vm) }
-        waitFor("1 multi-disc games")
-        show("Duplicate, not used: G (Disc 1) (1).chd")
+        waitFor("Multi-disc 1")
 
-        // Convert menu, then the delete warning; cancelling starts nothing.
-        compose.onNodeWithText("Convert…").performClick()
-        compose.onNodeWithText("To PBP (1)").assertIsEnabled()
-        compose.onNodeWithText("To CHD (0)").assertIsNotEnabled()
-        compose.onNodeWithText("To BIN/CUE or ISO (1)").performClick()
+        // Nothing is selected at first, so there are no actions yet.
+        compose.onNodeWithText("Convert").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show files of G").performClick()
+        waitFor("Duplicate, not used: G (Disc 1) (1).chd")
+        compose.onNodeWithText("G").performClick()
+        waitFor("1 selected")
+
+        // Searching hides games but keeps them selected.
+        compose.onNodeWithContentDescription("Search").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("zzz")
+        waitFor("Nothing found")
+        compose.onNodeWithText("1 selected").assertExists()
+        compose.onNodeWithContentDescription("Close search").performClick()
+
+        // Pick a format, then the delete warning; cancelling starts nothing.
+        compose.onNodeWithText("Convert").performClick()
+        compose.onNodeWithText("Already CHD", substring = true).assertExists()
+        compose.onNodeWithText("CHD").assertIsNotEnabled()
+        compose.onNodeWithText("BIN/CUE or ISO").performClick()
         compose.onNodeWithText("Delete originals after converting?").assertExists()
-        compose.onNodeWithText("its BIN/CUE or ISO files", substring = true).assertExists()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(false, ConversionManager.state.value.running)
 
+        // Every section opens from the menu.
+        compose.onNodeWithText("Activity").performClick()
+        waitFor("Nothing running")
+        compose.onNodeWithText("Settings").performClick()
+        waitFor("Games folder")
+
         // Only the playlist whose discs are gone is offered and removed.
-        show("1 playlist points to discs that are gone")
-        compose.onNodeWithText("Remove…").performClick()
+        compose.onNodeWithText("Tidy up").performClick()
+        waitFor("Duplicate discs")
+        compose.onNodeWithText("Delete 1 playlist…").performClick()
         compose.onNodeWithText("• Dead.m3u").assertExists()
-        compose.onNodeWithText("Delete 1").performClick()
+        compose.onNodeWithText("Delete").performClick()
         compose.waitUntil(10_000) { !File(tmp.root, "Dead.m3u").exists() }
         assertEquals(4, tmp.root.list()!!.size)
     }

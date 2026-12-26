@@ -29,22 +29,27 @@ PBP files made here have been booted in **DuckStation** and **RetroArch** (PCSX 
 
 ## Using it
 
-1. Tap **Choose games folder** and pick the folder that holds your games (subfolders are scanned up to 6 levels deep).
-2. Multi-disc games show up already selected. Under **Options** you can turn on single-disc games too.
-3. Tap **Make M3U**, or **Convert…** and pick a format. Conversion keeps running in the background with a notification and can be cancelled.
+The menu has four sections: along the bottom in portrait, at the side in landscape.
+
+- **Games**: your games. Search, filter, tap to select, or use the arrow to see a game's files. Once something is selected, **M3U** makes playlists and **Convert** lets you pick a format.
+- **Tidy up**: broken playlists, duplicate discs, and games found in more than one folder.
+- **Activity**: what's converting now and how earlier jobs went. Conversion carries on in the background with a notification and can be cancelled.
+- **Settings**: folders, compression, replacing files and deleting originals.
+
+To start, tap **Choose games folder** and pick the folder that holds your games (subfolders are scanned up to 6 levels deep).
 
 PBP compresses less than CHD, so a PBP made from CHDs is usually bigger (Dragon Valor: 502 MB of CHD became 659 MB). If your emulator reads CHD, an `.m3u` saves space.
 
-Options:
+Settings:
 
 - **Compression** 0–9 (default 6). 0 stores the discs uncompressed. For CHD, 1–3 use deflate and 4–9 use LZMA (slower, smaller).
-- **Where to save converted files**: next to the discs, or another folder you pick.
-- **Delete originals after converting**: off by default, and confirmed every time. The new files are read back and compared with the source first; if anything differs, the originals are kept. Playlists that only list deleted files go too.
-- **Overwrite existing files**: off by default, so files that already exist are skipped.
+- **Save converted files**: next to the discs, or another folder you pick.
+- **Delete originals**: off by default, and confirmed every time. The new files are read back and compared with the source first; if anything differs, the originals are kept. Playlists that only list deleted files go too.
+- **Replace existing files**: off by default, so files that already exist are skipped.
 
 Playlists are always saved next to the discs and use relative paths, e.g. `MGS (Disc 1)/MGS (Disc 1).cue`. New files are first written as `Name.part` and only renamed once complete, so a cancelled job never leaves a broken file.
 
-If playlists are found whose every disc is gone, **Remove…** lists them and deletes them after you confirm. Playlists that point outside the games folder are never touched.
+If playlists are found whose every disc is gone, **Tidy up** lists them and deletes them after you confirm. Playlists that point outside the games folder are never touched.
 
 ## Building
 
@@ -80,7 +85,7 @@ app/src/main/java/com/fileorganiser/
 └── ui/          Jetpack Compose UI
 ```
 
-The tests build synthetic discs (a real ISO9660 filesystem, audio tracks, a split-file cue with a PREGAP, and incompressible blocks), convert them, then read the PBP back following the parsers in DuckStation and PCSX ReARMed and compare every sector. `tools/make_test_chd.py` builds the CHD fixture. The storage tests run every input type through every output, with **Delete originals** on, against real files. Set `CHD_TEST_DIR` to a folder of real CHDs to decode and checksum those too.
+The tests build synthetic discs (a real ISO9660 filesystem, audio tracks, a split-file cue with a PREGAP, and incompressible blocks), convert them, then read the PBP back following the parsers in DuckStation and PCSX ReARMed and compare every sector. `tools/make_test_chd.py` builds the CHD fixture. The storage tests run every input type through every output, with **Delete originals** on, against real files. Set `SCREENSHOT_DIR` to save pictures of every screen. Set `CHD_TEST_DIR` to a folder of real CHDs to decode and checksum those too.
 
 ## Licence
 

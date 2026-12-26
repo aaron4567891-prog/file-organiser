@@ -3,88 +3,100 @@ package com.fileorganiser.ui
 import android.Manifest
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.RadioButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fileorganiser.R
-import com.fileorganiser.core.DiscFamily
 import com.fileorganiser.core.Game
 import com.fileorganiser.core.Target
 import com.fileorganiser.storage.SafDoc
 import com.fileorganiser.storage.SafFile
-import com.fileorganiser.storage.SafStorage
-import com.fileorganiser.work.ConversionManager
 import com.fileorganiser.work.ConversionState
-import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The sections in the app's menu. */
+internal enum class Section(val label: String, @DrawableRes val icon: Int) {
+    GAMES("Games", R.drawable.ic_disc),
+    TIDY("Tidy up", R.drawable.ic_tidy),
+    ACTIVITY("Activity", R.drawable.ic_activity),
+    SETTINGS("Settings", R.drawable.ic_settings),
+}
+
+/** Everything the screens can ask for. */
+internal class AppActions(
+    val pickFolder: () -> Unit = {},
+    val pickOutput: () -> Unit = {},
+    val clearOutput: () -> Unit = {},
+    val rescan: () -> Unit = {},
+    val toggle: (Game<SafDoc>) -> Unit = {},
+    val select: (List<Game<SafDoc>>, Boolean) -> Unit = { _, _ -> },
+    val clearSelection: () -> Unit = {},
+    val changeSettings: ((Settings) -> Settings) -> Unit = {},
+    val makePlaylists: () -> Unit = {},
+    val convert: () -> Unit = {},
+    val removePlaylists: () -> Unit = {},
+    val cancel: () -> Unit = {},
+    val clearResults: () -> Unit = {},
+)
+
 @Composable
 fun MainScreen(vm: MainViewModel) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val conversion by vm.conversion.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    var section by rememberSaveable { mutableStateOf(Section.GAMES) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var confirmDelete by rememberSaveable { mutableStateOf<Target?>(null) }
+    var confirmPlaylists by remember { mutableStateOf<List<SafFile>>(emptyList()) }
 
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         uri?.let(vm::onFolderPicked)
@@ -97,51 +109,7 @@ fun MainScreen(vm: MainViewModel) {
     fun start(kind: Target) {
         if (Build.VERSION.SDK_INT >= 33) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         vm.start(kind)
-    }
-
-    var confirmDelete by rememberSaveable { mutableStateOf<Target?>(null) }
-    confirmDelete?.let { target ->
-        val count = ui.selectedGames.count { it.blockerFor(target) == null }
-        AlertDialog(
-            onDismissRequest = { confirmDelete = null },
-            title = { Text("Delete originals after converting?") },
-            text = {
-                Text(
-                    "The original disc files of $count game${if (count == 1) "" else "s"} will be permanently deleted, " +
-                        "each one only after its ${target.label} files have been checked and match. Playlists that only " +
-                        "list deleted files are deleted too. This can't be undone."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { confirmDelete = null; start(target) }) {
-                    Text("Convert and delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } },
-        )
-    }
-
-    var confirmPlaylists by remember { mutableStateOf<List<SafFile>>(emptyList()) }
-    if (confirmPlaylists.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { confirmPlaylists = emptyList() },
-            title = { Text("Delete playlists that don't work?") },
-            text = {
-                Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                    Text("Every disc these playlists point to is gone:")
-                    Spacer(Modifier.height(8.dp))
-                    confirmPlaylists.forEach {
-                        Text("• " + (it.dir + it.name).joinToString("/"), style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { vm.removeBrokenPlaylists(confirmPlaylists); confirmPlaylists = emptyList() }) {
-                    Text("Delete ${confirmPlaylists.size}", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = { TextButton(onClick = { confirmPlaylists = emptyList() }) { Text("Cancel") } },
-        )
+        section = Section.ACTIVITY
     }
 
     LaunchedEffect(ui.message) {
@@ -151,420 +119,159 @@ fun MainScreen(vm: MainViewModel) {
         }
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("File Organiser", fontWeight = FontWeight.SemiBold) },
-                actions = {
-                    if (ui.folder != null) {
-                        IconButton(onClick = { vm.rescan() }, enabled = !ui.scanning) {
-                            Icon(painterResource(R.drawable.ic_refresh), contentDescription = "Rescan")
-                        }
-                    }
-                },
-            )
-        },
-        snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = {
-            if (ui.library != null) ActionBar(
-                ui,
-                onM3u = { start(Target.M3U) },
-                onConvert = { if (ui.settings.deleteOriginals) confirmDelete = it else start(it) },
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp, end = 16.dp,
-                top = padding.calculateTopPadding() + 4.dp,
-                bottom = padding.calculateBottomPadding() + 16.dp,
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item { FolderCard(ui, onPick = { pickFolder.launch(null) }) }
-
-            if (conversion.running || conversion.results.isNotEmpty()) {
-                item { ProgressCard(conversion, onCancel = vm::cancel, onClear = vm::clearResults) }
-            }
-
-            if (ui.folder != null) {
-                item {
-                    OptionsCard(
-                        settings = ui.settings,
-                        onChange = vm::updateSettings,
-                        onPickOutput = { pickOutput.launch(null) },
-                        onClearOutput = { vm.onOutputPicked(null) },
-                    )
-                }
-            }
-
-            when {
-                ui.scanning && ui.library == null -> item {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-                ui.scanError != null -> item {
-                    Text("Scan failed: ${ui.scanError}", color = MaterialTheme.colorScheme.error)
-                }
-                ui.library != null -> {
-                    val broken = ui.library?.brokenPlaylists.orEmpty()
-                    if (broken.isNotEmpty()) {
-                        item {
-                            BrokenPlaylists(broken.size, enabled = !conversion.running && !ui.scanning) { confirmPlaylists = broken }
-                        }
-                    }
-                    item { ListHeader(ui, onSelectAll = vm::selectAll) }
-                    if (ui.games.isEmpty()) {
-                        item { EmptyList(ui) }
-                    }
-                    items(ui.games, key = { it.id }) { game ->
-                        GameCard(game, selected = game.id in ui.selected, onToggle = { vm.toggle(game) })
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FolderCard(ui: UiState, onPick: () -> Unit) {
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-        Column(Modifier.padding(16.dp).fillMaxWidth()) {
-            if (ui.folder == null) {
-                Text("Get started", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Choose the folder that holds your disc games (.cue/.bin, .chd, .pbp, .gdi, .cdi). " +
-                        "Multi-disc games are found automatically, including in subfolders.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = onPick) {
-                    Icon(painterResource(R.drawable.ic_folder), null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Choose games folder")
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(painterResource(R.drawable.ic_folder), null)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Games folder", style = MaterialTheme.typography.labelMedium)
-                        Text(
-                            SafStorage.displayPath(ui.folder),
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    TextButton(onClick = onPick) { Text("Change") }
-                }
-                if (ui.scanning && ui.library != null) {
-                    Spacer(Modifier.height(8.dp))
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ProgressCard(state: ConversionState, onCancel: () -> Unit, onClear: () -> Unit) {
-    Card {
-        Column(Modifier.padding(16.dp).fillMaxWidth()) {
-            val current = state.current
-            if (state.running && current != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (current.kind != Target.M3U) "Converting to ${current.kind.label}" else "Writing playlist",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        Text(current.game.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    OutlinedButton(onClick = onCancel) { Text("Cancel") }
-                }
-                Spacer(Modifier.height(10.dp))
-                if (current.kind != Target.M3U && state.progress > 0f) {
-                    LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    buildString {
-                        append(state.status.ifEmpty { "Starting…" })
-                        if (state.progress > 0f) append(" · ${(state.progress * 100).roundToInt()}%")
-                        if (state.bytesPerSecond > 0) append(" · ${ConversionManager.formatBytes(state.bytesPerSecond)}/s")
-                        if (state.queued > 0) append(" · ${state.queued} queued")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (state.results.isNotEmpty()) {
-                if (state.running) {
-                    Spacer(Modifier.height(12.dp))
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Results", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    if (!state.running) TextButton(onClick = onClear) { Text("Clear") }
-                }
-                state.results.take(20).forEach { r ->
-                    Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.Top) {
-                        Icon(
-                            painterResource(if (r.success) R.drawable.ic_check else R.drawable.ic_error),
-                            contentDescription = if (r.success) "Done" else "Failed",
-                            tint = if (r.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp).padding(top = 2.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(r.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text(r.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OptionsCard(
-    settings: Settings,
-    onChange: ((Settings) -> Settings) -> Unit,
-    onPickOutput: () -> Unit,
-    onClearOutput: () -> Unit,
-) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))) {
-        Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text("Options", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "Compression ${compressionLabel(settings.compressionLevel)} · PBP to " +
-                            (settings.outputTree?.let { SafStorage.displayPath(it) } ?: "game folder"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(if (expanded) "Hide" else "Show", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-            }
-            AnimatedVisibility(expanded) {
-                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                    Text("PBP compression: ${compressionLabel(settings.compressionLevel)}", style = MaterialTheme.typography.bodyMedium)
-                    Slider(
-                        value = settings.compressionLevel.toFloat(),
-                        onValueChange = { v -> onChange { it.copy(compressionLevel = v.roundToInt()) } },
-                        valueRange = 0f..9f,
-                        steps = 8,
-                    )
-                    Text(
-                        "Higher = smaller files but slower. 0 stores discs uncompressed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Text("Save converted files", style = MaterialTheme.typography.bodyMedium)
-                    RadioRow("Next to the game's discs", settings.outputTree == null, onClearOutput)
-                    RadioRow(
-                        settings.outputTree?.let { "Folder: ${SafStorage.displayPath(it)}" } ?: "In another folder…",
-                        settings.outputTree != null,
-                        onPickOutput,
-                    )
-                    Text(
-                        "Playlists (.m3u) always go next to the discs so their relative paths work.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    SwitchRow("Overwrite existing files", settings.overwrite) { v -> onChange { it.copy(overwrite = v) } }
-                    SwitchRow("Delete originals after converting", settings.deleteOriginals) { v -> onChange { it.copy(deleteOriginals = v) } }
-                    SwitchRow("Show single-disc games", settings.showSingleDisc) { v -> onChange { it.copy(showSingleDisc = v) } }
-                }
-            }
-        }
-    }
-}
-
-private fun compressionLabel(level: Int) = when (level) {
-    0 -> "off"
-    in 1..3 -> "$level (fast)"
-    in 4..6 -> "$level (balanced)"
-    else -> "$level (smallest)"
-}
-
-@Composable
-private fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected, onClick = onClick, role = Role.RadioButton).padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-@Composable
-private fun ListHeader(ui: UiState, onSelectAll: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-        Column(Modifier.weight(1f)) {
-            val label = if (ui.settings.showSingleDisc) "games" else "multi-disc games"
-            Text("${ui.games.size} $label", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("${ui.selectedGames.size} selected", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        val allSelected = ui.games.isNotEmpty() && ui.selectedGames.size == ui.games.size
-        TextButton(onClick = { onSelectAll(!allSelected) }, enabled = ui.games.isNotEmpty()) {
-            Text(if (allSelected) "Select none" else "Select all")
-        }
-    }
-}
-
-@Composable
-private fun EmptyList(ui: UiState) {
-    val total = ui.library?.games?.size ?: 0
-    Text(
-        if (total > 0 && !ui.settings.showSingleDisc)
-            "No multi-disc games found ($total single-disc). Turn on \"Show single-disc games\" in Options to see them."
-        else
-            "No disc images found. Supported: .cue/.bin, .chd, .iso, .img, .pbp.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(vertical = 24.dp),
-    )
-}
-
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun GameCard(game: Game<SafDoc>, selected: Boolean, onToggle: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onToggle),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+    AppFrame(
+        section, { section = it }, ui, conversion, snackbar,
+        AppActions(
+            pickFolder = { pickFolder.launch(null) },
+            pickOutput = { pickOutput.launch(null) },
+            clearOutput = { vm.onOutputPicked(null) },
+            rescan = { vm.rescan() },
+            toggle = vm::toggle,
+            select = vm::select,
+            clearSelection = vm::clearSelection,
+            changeSettings = vm::updateSettings,
+            makePlaylists = { start(Target.M3U) },
+            convert = { choosing = true },
+            removePlaylists = { confirmPlaylists = ui.library?.brokenPlaylists.orEmpty() },
+            cancel = vm::cancel,
+            clearResults = vm::clearResults,
         ),
-    ) {
-        Row(Modifier.padding(start = 4.dp, end = 12.dp, top = 8.dp, bottom = 12.dp), verticalAlignment = Alignment.Top) {
-            Checkbox(checked = selected, onCheckedChange = { onToggle() })
-            Column(Modifier.weight(1f).padding(top = 10.dp)) {
-                Text(game.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(2.dp))
-                val where = game.commonDir.joinToString("/").ifEmpty { "(top folder)" }
-                Text(
-                    "${game.discCount} disc${if (game.discCount == 1) "" else "s"} · ${game.family.label} · $where",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(4.dp))
-                game.discs.forEach { d ->
-                    Text(
-                        "• " + (d.file.dir.drop(game.commonDir.size) + d.file.name).joinToString("/"),
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                game.duplicates.forEach { f ->
-                    Text(
-                        "Duplicate, not used: " + (f.dir.drop(game.commonDir.size) + f.name).joinToString("/"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                val blocker = game.blockerFor(Target.PBP)
-                val badges = buildList {
-                    if (game.hasPbp) add("PBP ✓")
-                    if (game.family != DiscFamily.PBP && blocker != null) add(blocker)
-                    game.otherCopies.forEach { add("Another copy in ${it.joinToString("/").ifEmpty { "(top folder)" }}") }
-                }
-                if (badges.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        badges.forEach { Badge(it) }
-                    }
-                }
-            }
-        }
-    }
-}
+    )
 
-@Composable
-private fun Badge(text: String) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.tertiaryContainer,
-        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-    ) {
-        Text(text, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-    }
-}
-
-@Composable
-private fun BrokenPlaylists(count: Int, enabled: Boolean, onRemove: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            if (count == 1) "1 playlist points to discs that are gone" else "$count playlists point to discs that are gone",
-            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = onRemove, enabled = enabled) { Text("Remove…") }
-    }
-}
-
-@Composable
-private fun ActionBar(ui: UiState, onM3u: () -> Unit, onConvert: (Target) -> Unit) {
-    val selected = ui.selectedGames
-    val targets = Target.entries.filter { it != Target.M3U }
-        .map { t -> t to selected.count { it.blockerFor(t) == null } }
-    var menuOpen by remember { mutableStateOf(false) }
-    Surface(tonalElevation = 3.dp, shadowElevation = 8.dp) {
-        Row(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+    if (choosing) FormatDialog(
+        ui.selectedGames, ui.settings.deleteOriginals,
+        onDeleteChange = { v -> vm.updateSettings { it.copy(deleteOriginals = v) } },
+        onPick = { choosing = false; if (ui.settings.deleteOriginals) confirmDelete = it else start(it) },
+        onDismiss = { choosing = false },
+    )
+    confirmDelete?.let { target ->
+        val count = ui.selectedGames.count { it.blockerFor(target) == null }
+        ConfirmDialog(
+            "Delete originals after converting?", "Convert and delete",
+            onConfirm = { confirmDelete = null; start(target) }, onDismiss = { confirmDelete = null },
         ) {
-            FilledTonalButton(onClick = onM3u, enabled = selected.isNotEmpty(), modifier = Modifier.weight(1f)) {
-                Icon(painterResource(R.drawable.ic_playlist), null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Make M3U (${selected.size})", maxLines = 1)
+            Text(
+                "The original disc files of ${plural(count, "game")} will be permanently deleted, each one only after its " +
+                    "${target.label} files have been checked and match. Playlists that only list deleted files are " +
+                    "deleted too. This can't be undone."
+            )
+        }
+    }
+    if (confirmPlaylists.isNotEmpty()) ConfirmDialog(
+        "Delete ${plural(confirmPlaylists.size, "playlist")}?", "Delete",
+        onConfirm = { vm.removeBrokenPlaylists(confirmPlaylists); confirmPlaylists = emptyList() },
+        onDismiss = { confirmPlaylists = emptyList() },
+    ) {
+        Text("Every disc in them is gone. This can't be undone.")
+        Spacer(Modifier.height(8.dp))
+        confirmPlaylists.forEach { Text("• " + (it.dir + it.name).joinToString("/"), style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** The menu (at the side when there's room, else along the bottom) around the current section. */
+@Composable
+internal fun AppFrame(
+    section: Section, onSection: (Section) -> Unit, ui: UiState, conversion: ConversionState,
+    snackbar: SnackbarHostState, actions: AppActions,
+) {
+    BackHandler(enabled = section != Section.GAMES) { onSection(Section.GAMES) }
+    val saved = rememberSaveableStateHolder()
+    val library = ui.library
+    val untidy = library?.let { l -> l.brokenPlaylists.size + l.games.count { it.duplicates.isNotEmpty() } } ?: 0
+
+    @Composable
+    fun MenuIcon(s: Section) = BadgedBox(badge = {
+        if (s == Section.ACTIVITY && conversion.running) Badge { Text("${conversion.queued + 1}") }
+        if (s == Section.TIDY && untidy > 0) Badge { Text("$untidy") }
+    }) { Icon(painterResource(s.icon), contentDescription = null) }
+
+    @Composable
+    fun Content(modifier: Modifier) = Box(modifier) {
+        saved.SaveableStateProvider(section) {
+            when (section) {
+                Section.GAMES -> GamesScreen(ui, actions)
+                Section.TIDY -> TidyScreen(ui, conversion.running, actions)
+                Section.ACTIVITY -> ActivityScreen(conversion, actions)
+                Section.SETTINGS -> SettingsScreen(ui.folder, ui.settings, actions)
             }
-            Box(Modifier.weight(1f)) {
-                Button(onClick = { menuOpen = true }, enabled = targets.any { it.second > 0 }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(painterResource(R.drawable.ic_disc), null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Convert…", maxLines = 1)
-                }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    targets.forEach { (target, count) ->
-                        DropdownMenuItem(
-                            text = { Text("To ${target.label} ($count)") },
-                            onClick = { menuOpen = false; onConvert(target) },
-                            enabled = count > 0,
-                        )
+        }
+    }
+
+    Surface(color = MaterialTheme.colorScheme.background) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val wide = maxWidth >= 600.dp
+            Row {
+                if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(
+                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp, androidx.compose.ui.Alignment.CenterVertically),
+                    ) {
+                        Section.entries.forEach { s ->
+                            NavigationRailItem(section == s, { onSection(s) }, { MenuIcon(s) }, label = { Text(s.label) })
+                        }
                     }
                 }
+                val sides = WindowInsetsSides.Top + WindowInsetsSides.Bottom + WindowInsetsSides.End
+                Scaffold(
+                    modifier = Modifier.weight(1f),
+                    snackbarHost = { SnackbarHost(snackbar) },
+                    contentWindowInsets = WindowInsets.safeDrawing.only(if (wide) sides else sides + WindowInsetsSides.Start),
+                    bottomBar = {
+                        if (!wide) NavigationBar {
+                            Section.entries.forEach { s ->
+                                NavigationBarItem(section == s, { onSection(s) }, { MenuIcon(s) }, label = { Text(s.label) })
+                            }
+                        }
+                    },
+                ) { padding -> Content(Modifier.padding(padding).consumeWindowInsets(padding)) }
             }
         }
     }
 }
+
+@Composable
+internal fun FormatDialog(
+    games: List<Game<SafDoc>>, deleteOriginals: Boolean, onDeleteChange: (Boolean) -> Unit,
+    onPick: (Target) -> Unit, onDismiss: () -> Unit,
+) = AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Convert ${plural(games.size, "game")} to") },
+    text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((target, detail) in listOf(
+                Target.PBP to "One file for all discs. PS1 only",
+                Target.CHD to "Small files. PS1, PS2, PSP, Saturn and more",
+                Target.BIN to "Uncompressed, works almost anywhere",
+            )) {
+                val count = games.count { it.blockerFor(target) == null }
+                val note = when (count) {
+                    games.size -> detail
+                    0 -> games.mapNotNull { it.blockerFor(target) }.distinct().singleOrNull() ?: "Not possible for these games"
+                    else -> "$detail\nOnly $count of ${games.size} can be converted"
+                }
+                Surface(
+                    shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth().alpha(if (count > 0) 1f else 0.5f).clip(MaterialTheme.shapes.medium)
+                        .clickable(enabled = count > 0, role = Role.Button) { onPick(target) },
+                ) {
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        Text(target.label, style = MaterialTheme.typography.titleMedium)
+                        Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            SwitchRow("Delete originals", "After the new files are checked", deleteOriginals, onDeleteChange)
+        }
+    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+)
+
+@Composable
+private fun ConfirmDialog(title: String, confirm: String, onConfirm: () -> Unit, onDismiss: () -> Unit, content: @Composable () -> Unit) =
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) { content() } },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirm, color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
